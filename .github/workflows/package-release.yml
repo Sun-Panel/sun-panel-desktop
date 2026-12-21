@@ -1,0 +1,123 @@
+name: Assemble Sun-Panel Desktop installers
+
+on:
+  workflow_call:
+    inputs:
+      desktop_version:
+        type: string
+        required: true
+      server_version:
+        type: string
+        required: true
+      packaging_ref:
+        type: string
+        default: main
+      publish:
+        type: boolean
+        default: false
+    secrets:
+      DESKTOP_RELEASE_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      desktop_version:
+        type: string
+        required: true
+        description: Desktop version such as v0.1.0
+      server_version:
+        type: string
+        required: true
+        description: Backend release tag such as v2.0.3
+      packaging_ref:
+        type: string
+        default: main
+      publish:
+        type: boolean
+        default: false
+        description: Create a draft Release in the desktop repository
+
+permissions:
+  contents: read
+
+env:
+  DESKTOP_REPO: hslr-s/sun-panel-desktop
+  SERVER_REPO: hslr-s/sun-panel
+  DESKTOP_VERSION: ${{ inputs.desktop_version }}
+  SERVER_VERSION: ${{ inputs.server_version }}
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        os: [windows, darwin, linux]
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.os == 'darwin' && 'macos-latest' || 'ubuntu-latest' }}
+    env:
+      TARGET_OS: ${{ matrix.os }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hslr-s/sun-panel-desktop
+          ref: ${{ inputs.packaging_ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Download published inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          [[ $DESKTOP_VERSION =~ $version_pattern && $SERVER_VERSION =~ $version_pattern ]]
+          shell="sun-panel-desktop_${DESKTOP_VERSION}_${TARGET_OS}_${TARGET_ARCH}"
+          if [[ $TARGET_OS == windows ]]; then shell="$shell.exe"; fi
+          server="sun-panel_${SERVER_VERSION}_${TARGET_OS}_${TARGET_ARCH}.zip"
+          mkdir -p assets-in
+          gh release download "shell-$DESKTOP_VERSION" --repo "$DESKTOP_REPO" --dir assets-in --pattern "$shell" --pattern "$shell.sha256"
+          gh release download "$SERVER_VERSION" --repo "$SERVER_REPO" --dir assets-in --pattern "$server" --pattern SHA256SUMS
+      - name: Install NSIS
+        if: matrix.os == 'windows'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis
+      - name: Prepare AppImage build tools
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y file desktop-file-utils squashfs-tools
+          bash scripts/fetch-appimage-tools.sh "$RUNNER_TEMP/appimage" "$TARGET_ARCH"
+          echo "APPIMAGETOOL_RUNTIME_FILE=$RUNNER_TEMP/appimage/runtime" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/appimage" >> "$GITHUB_PATH"
+      - name: Build packages
+        run: |
+          go run -mod=readonly ./cmd/package --assets assets-in --desktop-version "$DESKTOP_VERSION" \
+            --server-version "$SERVER_VERSION" --os "$TARGET_OS" --arch "$TARGET_ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/packages/*
+          if-no-files-found: error
+
+  draft-release:
+    if: inputs.publish
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: release
+      - name: Create desktop draft release for review
+        env:
+          GH_TOKEN: ${{ secrets.DESKTOP_RELEASE_TOKEN }}
+          PACKAGING_REF: ${{ inputs.packaging_ref }}
+        run: |
+          : "${GH_TOKEN:?Set DESKTOP_RELEASE_TOKEN to publish a desktop release}"
+          (cd release && shasum -a 256 * > SHA256SUMS)
+          tag="desktop-${DESKTOP_VERSION}-server-${SERVER_VERSION}"
+          gh release create "$tag" release/* --repo "$DESKTOP_REPO" --target "$PACKAGING_REF" --draft \
+            --title "Sun-Panel Desktop $DESKTOP_VERSION / Server $SERVER_VERSION"

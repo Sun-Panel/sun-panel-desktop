@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Sun-Panel Desktop
+Exec=sun-panel-desktop
+Icon=sun-panel-desktop
+Categories=Utility;
+Terminal=false

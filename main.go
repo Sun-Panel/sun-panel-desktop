@@ -1,0 +1,155 @@
+package main
+
+import (
+	_ "embed"
+	"flag"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/hslr-s/sun-panel-desktop/internal/autostart"
+	"github.com/hslr-s/sun-panel-desktop/internal/config"
+	"github.com/hslr-s/sun-panel-desktop/internal/paths"
+	"github.com/hslr-s/sun-panel-desktop/internal/server"
+	"github.com/hslr-s/sun-panel-desktop/internal/ui"
+)
+
+//go:embed assets/logo.png
+var logo []byte
+
+var desktopVersion = "dev"
+
+func main() {
+	background := flag.Bool("background", false, "start with the main window hidden")
+	shutdown := flag.Bool("shutdown", false, "stop the background service and close the desktop application")
+	cleanup := flag.Bool("cleanup", false, "stop the application and clear autostart, logs, caches, and downloaded versions")
+	purge := flag.Bool("purge-data", false, "with --cleanup, also delete user data")
+	bundle := flag.String("server-dir", "", "use a local Sun-Panel server bundle")
+	flag.Parse()
+	if *purge && !*cleanup {
+		log.Fatal("--purge-data requires --cleanup")
+	}
+
+	mygo.App.SetName("Sun-Panel Desktop")
+	if *shutdown || *cleanup {
+		timeout := time.AfterFunc(30*time.Second, func() { log.Fatal("timed out waiting for Sun-Panel Desktop to exit") })
+		for !mygo.App.RequestSingleInstanceLock() {
+			time.Sleep(100 * time.Millisecond)
+		}
+		timeout.Stop()
+		if *cleanup {
+			data, err := paths.Data()
+			if err == nil {
+				err = clean(data, *purge)
+			}
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+		return
+	}
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
+
+	data, err := paths.Data()
+	if err != nil {
+		log.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if *bundle == "" {
+		*bundle = paths.BundledServer(exe)
+	}
+	serverDir, err := filepath.Abs(*bundle)
+	if err != nil {
+		log.Fatal(err)
+	}
+	manager := &server.Manager{DataDir: data, BundleDir: serverDir}
+	defer manager.Close()
+
+	var window *mygo.Window
+	var cleanupAfterQuit bool
+	var purgeAfterQuit bool
+	show := func() {
+		if window != nil {
+			window.Show()
+			window.Focus()
+		}
+	}
+	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		if slices.Contains(args, "--shutdown") || slices.Contains(args, "--cleanup") {
+			mygo.App.Quit()
+			return
+		}
+		show()
+	})
+	mygo.App.WhenReady(func() {
+		hidden := *background || mygo.App.WasOpenedAtLogin()
+		window = ui.Window(manager, logo, config.VersionLabel(desktopVersion, serverDir), hidden, func(purge bool) {
+			if err := autostart.Set(false); err != nil {
+				ui.ShowError(window, err)
+				return
+			}
+			cleanupAfterQuit, purgeAfterQuit = true, purge
+			mygo.App.Quit()
+		})
+		_, err := mygo.NewTray(mygo.TrayOptions{
+			Icon:    logo,
+			ToolTip: "Sun-Panel Desktop",
+			Menu: mygo.NewMenu([]*mygo.MenuItem{
+				{Label: "显示主窗口", Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
+				{Role: mygo.RoleQuit},
+			}),
+		})
+		if err != nil {
+			log.Printf("create tray: %v", err)
+			show()
+		} else {
+			window.OnClose(func(event *mygo.CloseEvent) {
+				if !event.Quitting {
+					event.PreventDefault()
+					window.Hide()
+				}
+			})
+		}
+		go func() {
+			if err := manager.Start(); err != nil {
+				log.Print(err)
+			}
+		}()
+	})
+	if err := mygo.App.Run(); err != nil {
+		log.Print(err)
+	}
+	manager.Close()
+	if cleanupAfterQuit {
+		if err := removeData(data, purgeAfterQuit); err != nil {
+			log.Print(err)
+		}
+	}
+}
+
+func clean(data string, purge bool) error {
+	if err := autostart.Set(false); err != nil {
+		return err
+	}
+	return removeData(data, purge)
+}
+
+func removeData(data string, purge bool) error {
+	if purge {
+		return os.RemoveAll(data)
+	}
+	for _, dir := range []string{"runtime", "versions"} {
+		if err := os.RemoveAll(filepath.Join(data, dir)); err != nil {
+			return err
+		}
+	}
+	return nil
+}

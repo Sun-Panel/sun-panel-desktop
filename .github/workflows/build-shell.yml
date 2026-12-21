@@ -1,0 +1,57 @@
+name: Build desktop shell
+
+on:
+  push:
+    tags:
+      - 'shell-v*'
+  workflow_dispatch:
+    inputs:
+      desktop_version:
+        description: Desktop version such as v0.1.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [windows, darwin, linux]
+        arch: [amd64, arm64]
+    env:
+      VERSION: ${{ inputs.desktop_version || github.ref_name }}
+      TARGET_OS: ${{ matrix.os }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bash scripts/build-shell.sh "${VERSION#shell-}" "$TARGET_OS" "$TARGET_ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shell-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/shell/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/shell-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shell-*
+          merge-multiple: true
+          path: release
+      - name: Publish shell assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release create "$TAG" release/* --repo "$REPO" --verify-tag --latest=false --title "Desktop shell ${TAG#shell-}"

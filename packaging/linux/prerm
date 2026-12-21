@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+case "${1-}" in
+    remove|upgrade|deconfigure)
+        start-stop-daemon --stop --quiet --oknodo --retry=TERM/15/KILL/3 \
+            --exec /opt/sun-panel-desktop/sun-panel-desktop
+        ;;
+esac

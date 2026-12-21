@@ -1,0 +1,59 @@
+Unicode true
+Name "Sun-Panel Desktop"
+OutFile "${OUTPUT}"
+InstallDir "$LOCALAPPDATA\Programs\Sun-Panel Desktop"
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+
+Page instfiles
+UninstPage uninstConfirm
+UninstPage instfiles
+
+Section "Install"
+  SetShellVarContext current
+  SetOutPath "$INSTDIR"
+  IfFileExists "$INSTDIR\sun-panel-desktop.exe" 0 install
+  ClearErrors
+  ExecWait '"$INSTDIR\sun-panel-desktop.exe" --shutdown' $0
+  IfErrors stop_failed
+  IntCmp $0 0 install
+stop_failed:
+  Abort "Close Sun-Panel Desktop before upgrading."
+install:
+  RMDir /r "$INSTDIR\server"
+  File /r "${STAGE}\*"
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  CreateDirectory "$SMPROGRAMS\Sun-Panel Desktop"
+  CreateShortCut "$SMPROGRAMS\Sun-Panel Desktop\Sun-Panel Desktop.lnk" "$INSTDIR\sun-panel-desktop.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "DisplayName" "Sun-Panel Desktop"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+SectionEnd
+
+Section "Uninstall"
+  SetShellVarContext current
+  IfSilent preserve
+  MessageBox MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete the database, configuration, and uploaded files?" IDYES purge IDNO preserve
+  Abort
+purge:
+  ClearErrors
+  ExecWait '"$INSTDIR\sun-panel-desktop.exe" --cleanup --purge-data' $0
+  Goto cleaned
+preserve:
+  ClearErrors
+  ExecWait '"$INSTDIR\sun-panel-desktop.exe" --cleanup' $0
+cleaned:
+  IfErrors cleanup_failed
+  IntCmp $0 0 remove
+cleanup_failed:
+  Abort "Sun-Panel Desktop cleanup failed."
+remove:
+  Delete "$SMPROGRAMS\Sun-Panel Desktop\Sun-Panel Desktop.lnk"
+  RMDir "$SMPROGRAMS\Sun-Panel Desktop"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop"
+  RMDir /r "$INSTDIR\server"
+  Delete "$INSTDIR\sun-panel-desktop.exe"
+  Delete "$INSTDIR\versions.json"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir "$INSTDIR"
+SectionEnd
