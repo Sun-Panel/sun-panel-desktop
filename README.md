@@ -13,7 +13,17 @@ go run . --server-dir /absolute/path/to/server
 
 将官方后端 ZIP 解压后，把包含 `sun-panel`（Windows 为 `sun-panel.exe`）和 `web/index.html` 的目录传给 `--server-dir`。桌面壳直接以用户数据目录为工作目录启动后端。窗口关闭后可从托盘恢复。macOS 上关闭主窗口会同时隐藏 Dock 图标，再次显示主窗口时恢复图标。退出桌面壳时，壳终止自己启动的后端。添加 `--background` 可验证登录自启动时的隐藏行为。
 
+首次全新运行会弹出「创建管理员账号」窗口，设置 Sun-Panel 导航面板的管理员账号和密码（账号大于 2 个字符，密码 6–20 个字符）。凭据仅通过 `SUN_PANEL_ADMIN_USERNAME` 和 `SUN_PANEL_ADMIN_PASSWORD` 环境变量传给后端，用于初始化数据库，不会保存在桌面端。已有数据库或外部 MySQL 的安装会跳过此步骤，不改动已有账号。
+
 主窗口显示服务状态。服务就绪后可点击「打开导航页」。使用「English」或「中文」切换桌面壳语言，语言偏好保存在本机。
+
+查询版本（不启动界面和服务，通过官方文档的 `./sun-panel -v` 读取内置后端真实版本，无法读取时回退 `versions.json`）：
+
+```sh
+sun-panel-desktop -v      # 或 --version
+# Sun-Panel Desktop v0.1.3
+# Sun-Panel Server 2.0.3-beta.2
+```
 
 「设置」从用户数据目录的 `conf/conf.ini` 读取 HTTP 端口和监听地址。首次启动默认使用 `127.0.0.1:3002`。配置端口已被占用时，桌面壳会自动挑选可用端口并写回配置。高级设置包括 SQLite / MySQL 驱动、MySQL 连接信息、缓存和队列驱动、Redis 连接信息。修改后使用「保存并重启」应用配置。切换数据库驱动不会迁移现有数据。服务日志在 `runtime/desktop-server.log`。
 

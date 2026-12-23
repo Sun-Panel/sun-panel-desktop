@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"errors"
 	"os"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -150,6 +153,76 @@ func Window(manager *server.Manager, logo []byte, desktopVersion, serverVersion 
 		}
 	}()
 	return window
+}
+
+// SetupWindow prompts for the initial Sun-Panel administrator account on a
+// fresh install. Credentials are held in memory only and handed to the backend
+// via environment variables on first start; they are never written to disk.
+func SetupWindow(manager *server.Manager, onDone func()) *mygo.Window {
+	language := config.Language(manager.DataDir)
+	tr := func(zh, en string) string {
+		if language == "en" {
+			return en
+		}
+		return zh
+	}
+	username := ui.NewSignal("admin@sun.cc")
+	password := ui.NewSignal("")
+	confirm := ui.NewSignal("")
+	message := ui.NewSignal("")
+	completed := false
+
+	var window *mygo.Window
+	window = mygo.NewWindow(mygo.WindowOptions{
+		Title: tr("创建管理员账号", "Create admin account"), Width: 460, Height: 380,
+		Content: ui.View(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24), style.Gap(12)).Children(func() {
+				ui.Text(tr("首次运行 · 创建导航面板账号", "First run · Create your dashboard account")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+				ui.Text(tr("请设置管理员账号和密码，用于登录 Sun-Panel 导航面板。账号仅用于首次初始化，不会保存在桌面端。", "Choose an administrator account and password to sign in to Sun-Panel. They are used only for initial setup and are not saved by the desktop app."))
+				ui.Text(tr("账号", "Account"))
+				ui.TextInput(username).Placeholder("admin@sun.cc")
+				ui.Text(tr("密码（6–20 个字符）", "Password (6–20 characters)"))
+				ui.TextInput(password).Password(true)
+				ui.Text(tr("确认密码", "Confirm password"))
+				ui.TextInput(confirm).Password(true)
+				ui.Text(message)
+				ui.PrimaryButton(tr("创建并启动", "Create and start")).OnClick(func() {
+					user := strings.TrimSpace(username.Get())
+					pass := password.Get()
+					if err := validateAdmin(user, pass, confirm.Get(), tr); err != nil {
+						message.Set(err.Error())
+						return
+					}
+					manager.SetInitialAdmin(user, pass)
+					completed = true
+					window.Close()
+					onDone()
+				})
+			})
+		}),
+	})
+	window.OnClosed(func() {
+		if !completed {
+			mygo.App.Quit()
+		}
+	})
+	return window
+}
+
+func validateAdmin(user, pass, confirm string, tr translate) error {
+	if utf8.RuneCountInString(user) <= 2 || strings.ContainsFunc(user, func(r rune) bool {
+		return r <= ' ' || r == 0x7f
+	}) {
+		return errors.New(tr("账号需大于 2 个字符且不能包含空格。", "Account must be longer than 2 characters with no spaces."))
+	}
+	length := utf8.RuneCountInString(pass)
+	if length < 6 || length > 20 {
+		return errors.New(tr("密码需为 6–20 个字符。", "Password must be 6–20 characters."))
+	}
+	if pass != confirm {
+		return errors.New(tr("两次输入的密码不一致。", "Passwords do not match."))
+	}
+	return nil
 }
 
 func ShowError(window *mygo.Window, err error) {

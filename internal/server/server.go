@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -33,6 +34,19 @@ type Manager struct {
 	status    Status
 	run       *process
 	closed    bool
+
+	// First-run admin credentials live in memory only, are injected into the
+	// backend on start, and are cleared once the service becomes ready.
+	adminUsername string
+	adminPassword string
+}
+
+// SetInitialAdmin stores first-run credentials in memory so the next backend
+// start can create the administrator account via environment variables.
+func (m *Manager) SetInitialAdmin(username, password string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.adminUsername, m.adminPassword = username, password
 }
 
 type process struct {
@@ -141,6 +155,7 @@ func (m *Manager) start() error {
 	cmd := exec.Command(filepath.Join(m.BundleDir, name))
 	cmd.Dir = m.DataDir
 	cmd.Stdout, cmd.Stderr = log, log
+	cmd.Env = adminEnvironment(m.adminUsername, m.adminPassword)
 	configureCommand(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = log.Close()
@@ -152,6 +167,26 @@ func (m *Manager) start() error {
 	go m.wait(run)
 	go m.awaitReady(run, url)
 	return nil
+}
+
+// adminEnvironment injects the first-run administrator credentials into the
+// backend process, overriding any values inherited from the parent environment.
+func adminEnvironment(username, password string) []string {
+	env := os.Environ()
+	if username == "" || password == "" {
+		return env
+	}
+	filtered := make([]string, 0, len(env)+2)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "SUN_PANEL_ADMIN_USERNAME=") || strings.HasPrefix(entry, "SUN_PANEL_ADMIN_PASSWORD=") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return append(filtered,
+		"SUN_PANEL_ADMIN_USERNAME="+username,
+		"SUN_PANEL_ADMIN_PASSWORD="+password,
+	)
 }
 
 func (m *Manager) wait(run *process) {
@@ -200,6 +235,15 @@ func (m *Manager) awaitReady(run *process, url string) {
 			m.mu.Lock()
 			if m.run == run && !run.stopping {
 				m.status = Status{State: "running", URL: url}
+				// The backend creates the initial account before serving HTTP,
+				// so mark setup done and drop credentials only once ready.
+				markDone := m.adminUsername != "" && m.adminPassword != ""
+				m.adminUsername, m.adminPassword = "", ""
+				if markDone {
+					if err := config.MarkAdminSetupDone(m.DataDir); err != nil {
+						log.Printf("mark admin setup done: %v", err)
+					}
+				}
 			}
 			m.mu.Unlock()
 			return

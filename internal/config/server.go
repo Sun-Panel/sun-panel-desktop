@@ -61,6 +61,42 @@ func SaveLanguage(data, value string) error {
 	})
 }
 
+// NeedsAdminSetup reports whether the desktop shell should prompt for the
+// initial Sun-Panel administrator account before starting the backend.
+// Existing installations (with a database or an external MySQL server) are
+// treated as already initialized so their accounts are left untouched.
+func NeedsAdminSetup(data string) (bool, error) {
+	if _, err := os.Stat(filepath.Join(data, "admin-setup-done")); err == nil {
+		return false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	file, err := LoadServer(data)
+	if err != nil {
+		return false, err
+	}
+	if drive := file.Section("base").Key("database_drive").String(); drive != "" && drive != "sqlite" {
+		return false, MarkAdminSetupDone(data)
+	}
+	path := file.Section("sqlite").Key("file_path").MustString("./database/database.db")
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(data, path)
+	}
+	if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+		return false, MarkAdminSetupDone(data)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return true, nil
+}
+
+func MarkAdminSetupDone(data string) error {
+	return writeAtomic(filepath.Join(data, "admin-setup-done"), func(out *os.File) error {
+		_, err := out.WriteString("1\n")
+		return err
+	})
+}
+
 func writeAtomic(path string, write func(*os.File) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {

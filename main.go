@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -29,9 +30,22 @@ func main() {
 	cleanup := flag.Bool("cleanup", false, "stop the application and clear autostart, logs, caches, and downloaded versions")
 	purge := flag.Bool("purge-data", false, "with --cleanup, also delete user data")
 	bundle := flag.String("server-dir", "", "use a local Sun-Panel server bundle")
+	version := flag.Bool("v", false, "print version and exit")
+	flag.BoolVar(version, "version", false, "print version and exit")
 	flag.Parse()
 	if *purge && !*cleanup {
 		log.Fatal("--purge-data requires --cleanup")
+	}
+	if *version {
+		serverDir, err := resolveServerDir(*bundle)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("Sun-Panel Desktop %s\n", desktopVersion)
+		if server := config.ServerBinaryVersion(serverDir); server != "" {
+			fmt.Printf("Sun-Panel Server %s\n", server)
+		}
+		return
 	}
 
 	mygo.App.SetName("Sun-Panel Desktop")
@@ -60,14 +74,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		log.Fatal(err)
-	}
-	if *bundle == "" {
-		*bundle = paths.BundledServer(exe)
-	}
-	serverDir, err := filepath.Abs(*bundle)
+	serverDir, err := resolveServerDir(*bundle)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -75,15 +82,20 @@ func main() {
 	defer manager.Close()
 
 	var window *mygo.Window
+	var setup *mygo.Window
 	var cleanupAfterQuit bool
 	var purgeAfterQuit bool
 	show := func() {
-		if window != nil {
+		target := window
+		if setup != nil {
+			target = setup
+		}
+		if target != nil {
 			if runtime.GOOS == "darwin" {
 				mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
 			}
-			window.Show()
-			window.Focus()
+			target.Show()
+			target.Focus()
 		}
 	}
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
@@ -106,43 +118,58 @@ func main() {
 				{Role: mygo.RoleQuit},
 			})
 		}
-		window = ui.Window(manager, logo, desktopVersion, config.ServerVersion(serverDir), hidden, func(purge bool) {
-			if err := autostart.Set(false); err != nil {
-				ui.ShowError(window, err)
-				return
-			}
-			cleanupAfterQuit, purgeAfterQuit = true, purge
-			mygo.App.Quit()
-		}, func(language string) {
-			if tray != nil {
-				tray.SetMenu(trayMenu(language))
-			}
-		})
-		tray, trayErr := mygo.NewTray(mygo.TrayOptions{
-			Icon: logo, ToolTip: "Sun-Panel Desktop", Menu: trayMenu(config.Language(data)),
-		})
-		if trayErr != nil {
-			log.Printf("create tray: %v", trayErr)
-			show()
-		} else {
-			if hidden && runtime.GOOS == "darwin" {
-				mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
-			}
-			window.OnClose(func(event *mygo.CloseEvent) {
-				if !event.Quitting {
-					event.PreventDefault()
-					window.Hide()
-					if runtime.GOOS == "darwin" {
-						mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
-					}
+		launch := func() {
+			window = ui.Window(manager, logo, desktopVersion, config.ServerVersion(serverDir), hidden, func(purge bool) {
+				if err := autostart.Set(false); err != nil {
+					ui.ShowError(window, err)
+					return
+				}
+				cleanupAfterQuit, purgeAfterQuit = true, purge
+				mygo.App.Quit()
+			}, func(language string) {
+				if tray != nil {
+					tray.SetMenu(trayMenu(language))
 				}
 			})
-		}
-		go func() {
-			if err := manager.Start(); err != nil {
-				log.Print(err)
+			var trayErr error
+			tray, trayErr = mygo.NewTray(mygo.TrayOptions{
+				Icon: logo, ToolTip: "Sun-Panel Desktop", Menu: trayMenu(config.Language(data)),
+			})
+			if trayErr != nil {
+				log.Printf("create tray: %v", trayErr)
+				show()
+			} else {
+				if hidden && runtime.GOOS == "darwin" {
+					mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+				}
+				window.OnClose(func(event *mygo.CloseEvent) {
+					if !event.Quitting {
+						event.PreventDefault()
+						window.Hide()
+						if runtime.GOOS == "darwin" {
+							mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+						}
+					}
+				})
 			}
-		}()
+			go func() {
+				if err := manager.Start(); err != nil {
+					log.Print(err)
+				}
+			}()
+		}
+		needsSetup, err := config.NeedsAdminSetup(data)
+		if err != nil {
+			log.Print(err)
+		}
+		if needsSetup {
+			setup = ui.SetupWindow(manager, func() {
+				setup = nil
+				launch()
+			})
+			return
+		}
+		launch()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Print(err)
@@ -153,6 +180,17 @@ func main() {
 			log.Print(err)
 		}
 	}
+}
+
+func resolveServerDir(bundle string) (string, error) {
+	if bundle == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		bundle = paths.BundledServer(exe)
+	}
+	return filepath.Abs(bundle)
 }
 
 func clean(data string, purge bool) error {
