@@ -36,6 +36,7 @@ jobs:
           name: shell-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/shell/*
           if-no-files-found: error
+          retention-days: 7
 
   release:
     if: startsWith(github.ref, 'refs/tags/shell-v')
@@ -49,9 +50,9 @@ jobs:
           pattern: shell-*
           merge-multiple: true
           path: release
-      - name: Publish shell assets
+      - name: Create shell draft for review
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-        run: gh release create "$TAG" release/* --repo "$REPO" --verify-tag --latest=false --title "Desktop shell ${TAG#shell-}"
+        run: gh release create "$TAG" release/* --repo "$REPO" --verify-tag --draft --latest=false --title "Desktop shell ${TAG#shell-}"

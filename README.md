@@ -11,9 +11,13 @@ go mod download
 go run . --server-dir /absolute/path/to/server
 ```
 
-`server/` 包含 `sun-panel`（Windows 为 `sun-panel.exe`）、`web/index.html` 和 `desktop-protocol`。后端须使用带桌面运行协议的 `dev/2.0.3` 构建。后端跨平台构建脚本会随包写入协议版本标记。窗口启动时启动本地服务，关闭窗口后仍可从托盘或应用入口恢复，托盘中选择「退出」会同时停止服务。添加 `--background` 可验证登录自启动时的隐藏行为。
+将官方后端 ZIP 解压后，把包含 `sun-panel`（Windows 为 `sun-panel.exe`）和 `web/index.html` 的目录传给 `--server-dir`。桌面壳直接以用户数据目录为工作目录启动后端。窗口关闭后可从托盘恢复。macOS 上关闭主窗口会同时隐藏 Dock 图标，再次显示主窗口时恢复图标。退出桌面壳时，壳终止自己启动的后端。添加 `--background` 可验证登录自启动时的隐藏行为。
 
-服务使用用户数据目录作为工作目录。默认地址为 `http://127.0.0.1:3002`。端口冲突时先停止占用者，或修改数据目录下 `conf/conf.ini` 中的 `[base] http_port` 后重新启动。服务日志在数据目录中的 `runtime/desktop-server.log`。
+主窗口显示服务状态。服务就绪后可点击「打开导航页」。使用「English」或「中文」切换桌面壳语言，语言偏好保存在本机。
+
+「设置」从用户数据目录的 `conf/conf.ini` 读取 HTTP 端口和监听地址。首次启动默认使用 `127.0.0.1:3002`。配置端口已被占用时，桌面壳会自动挑选可用端口并写回配置。高级设置包括 SQLite / MySQL 驱动、MySQL 连接信息、缓存和队列驱动、Redis 连接信息。修改后使用「保存并重启」应用配置。切换数据库驱动不会迁移现有数据。服务日志在 `runtime/desktop-server.log`。
+
+后端原有的 HTTPS 证书、SQLite 路径、上传目录和自定义样式等选项仍可在 `conf.ini` 中维护。静态 Web 路径由壳指向安装包中当前版本的 `web/`。
 
 ## 打包
 

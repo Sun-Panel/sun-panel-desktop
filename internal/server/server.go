@@ -1,10 +1,8 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -14,7 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/hslr-s/sun-panel-desktop/internal/config"
 )
 
 type Status struct {
@@ -27,17 +28,16 @@ type Manager struct {
 	DataDir   string
 	BundleDir string
 
-	mu     sync.Mutex
-	status Status
-	run    *process
-	closed bool
+	lifecycle sync.Mutex
+	mu        sync.Mutex
+	status    Status
+	run       *process
+	closed    bool
 }
 
 type process struct {
 	cmd      *exec.Cmd
-	stdin    io.WriteCloser
 	log      *os.File
-	readyDir string
 	done     chan struct{}
 	stopping bool
 }
@@ -49,6 +49,34 @@ func (m *Manager) Status() Status {
 }
 
 func (m *Manager) Start() error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	return m.startLocked()
+}
+
+func (m *Manager) SaveSettings(values map[config.Key]string) error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	if m.closed {
+		return errors.New("Sun-Panel Desktop is closing")
+	}
+	file, err := config.LoadServer(m.DataDir)
+	if err != nil {
+		return err
+	}
+	for key, value := range values {
+		file.Section(key.Section).Key(key.Name).SetValue(value)
+	}
+	if err := config.SaveServer(m.DataDir, file); err != nil {
+		return err
+	}
+	if err := m.stopLocked(); err != nil {
+		return err
+	}
+	return m.startLocked()
+}
+
+func (m *Manager) startLocked() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || m.run != nil {
@@ -62,13 +90,41 @@ func (m *Manager) Start() error {
 }
 
 func (m *Manager) start() error {
-	protocol, err := os.ReadFile(filepath.Join(m.BundleDir, "desktop-protocol"))
-	if err != nil || strings.TrimSpace(string(protocol)) != "1" {
-		return errors.New("Sun-Panel server bundle does not support the desktop protocol")
-	}
 	web := filepath.Join(m.BundleDir, "web")
 	if _, err := os.Stat(filepath.Join(web, "index.html")); err != nil {
 		return fmt.Errorf("Sun-Panel Web resources: %w", err)
+	}
+	file, err := config.LoadServer(m.DataDir)
+	if err != nil {
+		return err
+	}
+	base := file.Section("base")
+	host := base.Key("http_address").MustString("0.0.0.0")
+	port, err := config.Port(base.Key("http_port").String())
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, port))
+	if errors.Is(err, syscall.EADDRINUSE) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10048))) {
+		listener, err = net.Listen("tcp", net.JoinHostPort(host, "0"))
+		if err == nil {
+			port = strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+			base.Key("http_port").SetValue(port)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("cannot use configured HTTP address: %w", err)
+	}
+	_ = listener.Close()
+	if host == "" || host == "0.0.0.0" {
+		host = "127.0.0.1"
+	} else if host == "::" {
+		host = "::1"
+	}
+	url := "http://" + net.JoinHostPort(host, port)
+	base.Key("web_path").SetValue(filepath.ToSlash(web))
+	if err := config.SaveServer(m.DataDir, file); err != nil {
+		return err
 	}
 	name := "sun-panel"
 	if runtime.GOOS == "windows" {
@@ -78,45 +134,29 @@ func (m *Manager) start() error {
 	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
 		return err
 	}
-	readyDir, err := os.MkdirTemp(runtimeDir, "desktop-")
-	if err != nil {
-		return err
-	}
 	log, err := os.OpenFile(filepath.Join(runtimeDir, "desktop-server.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
-		_ = os.RemoveAll(readyDir)
 		return err
 	}
-	readyFile := filepath.Join(readyDir, "listen")
-	cmd := exec.Command(filepath.Join(m.BundleDir, name), "-config-path", filepath.Join(m.DataDir, "conf"))
+	cmd := exec.Command(filepath.Join(m.BundleDir, name))
 	cmd.Dir = m.DataDir
-	cmd.Env = append(cmd.Environ(), "SUN_PANEL_DESKTOP_READY="+readyFile, "SUN_PANEL_DESKTOP_WEB="+web)
 	cmd.Stdout, cmd.Stderr = log, log
 	configureCommand(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err == nil {
-		err = cmd.Start()
-	}
-	if err != nil {
-		if stdin != nil {
-			_ = stdin.Close()
-		}
+	if err := cmd.Start(); err != nil {
 		_ = log.Close()
-		_ = os.RemoveAll(readyDir)
 		return err
 	}
-	run := &process{cmd: cmd, stdin: stdin, log: log, readyDir: readyDir, done: make(chan struct{})}
+	run := &process{cmd: cmd, log: log, done: make(chan struct{})}
 	m.run = run
 	m.status = Status{State: "starting"}
 	go m.wait(run)
-	go m.awaitReady(run, readyFile)
+	go m.awaitReady(run, url)
 	return nil
 }
 
 func (m *Manager) wait(run *process) {
 	err := run.cmd.Wait()
 	_ = run.log.Close()
-	_ = os.RemoveAll(run.readyDir)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch {
@@ -133,7 +173,7 @@ func (m *Manager) wait(run *process) {
 	close(run.done)
 }
 
-func (m *Manager) awaitReady(run *process, readyFile string) {
+func (m *Manager) awaitReady(run *process, url string) {
 	timer := time.NewTimer(45 * time.Second)
 	defer timer.Stop()
 	ticker := time.NewTicker(125 * time.Millisecond)
@@ -151,22 +191,9 @@ func (m *Manager) awaitReady(run *process, readyFile string) {
 			run.stopping = true
 			m.status = Status{State: "failed", Error: "Sun-Panel did not become ready. See runtime/desktop-server.log."}
 			m.mu.Unlock()
-			stop(run)
+			_ = m.terminate(run)
 			return
 		case <-ticker.C:
-			raw, err := os.ReadFile(readyFile)
-			if err != nil {
-				continue
-			}
-			address := strings.TrimSpace(string(raw))
-			host, port, err := net.SplitHostPort(address)
-			if err != nil || host != "127.0.0.1" {
-				continue
-			}
-			if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
-				continue
-			}
-			url := "http://" + address
 			if !healthy(url) {
 				continue
 			}
@@ -186,48 +213,57 @@ func healthy(url string) bool {
 		Transport:     &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	response, err := client.Head(url + "/_sun_panel_desktop/ready")
+	request, err := http.NewRequest(http.MethodGet, url+"/", nil)
+	if err != nil {
+		return false
+	}
+	request.Header.Set("Accept", "text/html")
+	response, err := client.Do(request)
 	if err != nil {
 		return false
 	}
 	_ = response.Body.Close()
-	return response.StatusCode == http.StatusNoContent
+	return response.StatusCode == http.StatusOK && strings.Contains(response.Header.Get("Content-Type"), "text/html")
 }
 
 func (m *Manager) Close() {
-	m.mu.Lock()
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
 	m.closed = true
-	m.mu.Unlock()
-	m.Stop()
+	_ = m.stopLocked()
 }
 
-func (m *Manager) Stop() {
+func (m *Manager) Stop() error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	return m.stopLocked()
+}
+
+func (m *Manager) stopLocked() error {
 	m.mu.Lock()
 	run := m.run
 	if run == nil {
 		m.mu.Unlock()
-		return
+		return nil
 	}
-	if run.stopping {
-		m.mu.Unlock()
-		<-run.done
-		return
+	if !run.stopping {
+		run.stopping = true
+		m.status = Status{State: "stopping"}
 	}
-	run.stopping = true
-	m.status = Status{State: "stopping"}
 	m.mu.Unlock()
-	stop(run)
+	return m.terminate(run)
 }
 
-func stop(run *process) {
-	_ = run.stdin.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	select {
-	case <-run.done:
-	case <-ctx.Done():
-		if err := run.cmd.Process.Kill(); err == nil || errors.Is(err, os.ErrProcessDone) {
-			<-run.done
+func (m *Manager) terminate(run *process) error {
+	if err := run.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		m.mu.Lock()
+		if m.run == run {
+			run.stopping = false
+			m.status = Status{State: "failed", Error: err.Error()}
 		}
+		m.mu.Unlock()
+		return err
 	}
+	<-run.done
+	return nil
 }

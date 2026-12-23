@@ -145,7 +145,7 @@ func (o options) extractServer(archive, destination string) error {
 		if !entry.Mode().IsRegular() {
 			return fmt.Errorf("unexpected archive entry type %q", entry.Name)
 		}
-		if relative != executable && relative != "desktop-protocol" && !strings.HasPrefix(relative, "web/") {
+		if relative != executable && !strings.HasPrefix(relative, "web/") {
 			continue
 		}
 		if strings.Contains("/"+relative+"/", "/.DS_Store/") || strings.Contains("/"+relative+"/", "/__MACOSX/") {
@@ -172,10 +172,6 @@ func (o options) extractServer(archive, destination string) error {
 		if err != nil {
 			return err
 		}
-	}
-	marker, err := os.ReadFile(filepath.Join(destination, "desktop-protocol"))
-	if err != nil || strings.TrimSpace(string(marker)) != "1" {
-		return fmt.Errorf("%s does not declare desktop protocol 1", archive)
 	}
 	if entry, err := os.Stat(filepath.Join(destination, "web", "index.html")); err != nil || !entry.Mode().IsRegular() {
 		return fmt.Errorf("%s is missing web/index.html", archive)

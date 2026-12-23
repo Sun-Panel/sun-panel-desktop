@@ -74,7 +74,7 @@ open dist/packages
 
 运行 `go run ./cmd/package --help` 可以直接查看参数。组装程序使用 Go 标准库，整套桌面打包流程无需 Python。平台工具仍负责生成最终安装包。
 
-本地后端版本来自主项目 `service/assets/version`，上例的 `SERVER_VERSION` 应与新生成的 ZIP 名中的版本一致。旧 ZIP 即使同名，也需要包含 `desktop-protocol`（内容为 `1`）、后端二进制、`web/index.html`，并匹配 `SHA256SUMS`。缺少协议标记的旧包请用更新后的主项目代码重新构建。
+本地后端版本来自主项目 `service/assets/version`，上例的 `SERVER_VERSION` 应与新生成的 ZIP 名中的版本一致。使用包含目标架构后端二进制及 `web/index.html` 的官方后端 ZIP，并提供匹配的 `SHA256SUMS`。
 
 | 目标 | 组装机器与工具 |
 | --- | --- |
@@ -85,45 +85,14 @@ open dist/packages
 
 ## 2. 在 GitHub Actions 打包
 
-### 首次设置
+1. 把桌面源码及工作流推到 `hslr-s/sun-panel-desktop` 的 `main`，再推送壳标签，例如 `git push origin shell-v0.1.3`。**Build desktop shell** 编译六份壳二进制，并把它们和 SHA-256 文件上传到同名 Release 草稿。核对附件后在桌面仓库点击 **Publish release**。
+2. 把主项目工作流同步到实际运行后端发行任务的仓库，并配置 `CROSS_REPO_TOKEN`。它需要有权在 GitHub 发行仓库 `hslr-s/sun-panel` 创建草稿并上传附件。
+3. 推送主项目后端标签，例如 `git push origin v2.0.3-beta.2`。**v2-build-binary-release** 构建后端 ZIP 和校验清单，将产物上传到主项目同版本的 Release 草稿，再调用桌面组装。
+4. 组装按版本号选取最高的已公开正式 `shell-vX.Y.Z` 版本，六个目标共用同一壳版本。后端 ZIP 和 `SHA256SUMS` 来自本次运行的 `v2-release-packages` Artifact。组装成功后用草稿 Release ID 追加桌面安装包及独立的 `SHA256SUMS-desktop`。
+5. 等主项目的 **Attach desktop installers** 作业成功，在同一份草稿里检查后端附件和桌面安装包，确认无误后点击 **Publish release**。
 
-1. 把桌面源码提交并推到 `hslr-s/sun-panel-desktop` 的 `main`。这个工作区里的桌面 Git 仓库当前尚未配置远程。推送桌面标签 `shell-v0.1.0` 后，桌面仓库的 **Build desktop shell** 会生成六个壳二进制及校验文件，上传至桌面仓库的同名 Release。
-2. 把后端及发行改动提交到主项目。将 `.github/workflows/package-desktop.yml` 放到公开发行仓库 `hslr-s/sun-panel` 的 GitHub 默认分支。当前开发检出的 `origin` 是 CNB。仅提交到 CNB 不会保证 GitHub 的发行仓库存在此文件，请从现有镜像同步链路或直接在 GitHub 确认该文件已进入默认分支。
-3. 在主项目 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 新增 `DESKTOP_SHELL_VERSION=v0.1.0`。它选择主项目自动打包所用的壳版本。
-4. 用新版后端发行工作流生成后端 ZIP 和 `SHA256SUMS`。确认这些附件均已上传，再发布 `hslr-s/sun-panel` 上的服务器草稿 Release。当前后端工作流先创建草稿，点击 **Publish release** 后才会触发桌面打包。
+建议先发布桌面壳，再推后端发版标签。缺少所选壳的架构文件或对应校验文件时，组装会失败，主项目草稿仍可用于重试。追加附件时会跳过已有且 SHA-256 相同的文件。发现同名不同内容或草稿中已有另一批壳版本的安装包时，工作流会停止并保留已有附件。请在桌面组装成功后再发布主项目草稿。
 
-### 桌面仓库首次推送命令
+### 手动重建已发布版本
 
-在 GitHub 创建空的桌面仓库，并在本地检查和提交桌面源码后，进入桌面仓库执行以下命令。已配置正确 `origin` 时跳过第二条。
-
-```bash
-git remote -v
-git remote add origin https://github.com/hslr-s/sun-panel-desktop.git
-git push -u origin main
-git tag shell-v0.1.0
-git push origin shell-v0.1.0
-```
-
-- `git remote -v` 显示当前仓库推送和拉取的地址。
-- `git remote add origin ...` 将本地独立桌面仓库关联到 GitHub 上的桌面仓库。
-- `git push -u origin main` 上传桌面源码和两个工作流，并为本地 `main` 设置跟踪分支。组装工作流需要先出现在远程 `main`。
-- `git tag shell-v0.1.0` 给当前已提交的壳代码标版本。确认当前提交就是要构建的版本再打标签。
-- `git push origin shell-v0.1.0` 推送标签，触发 GitHub 编译和发布六个壳产物。标签推送后要等 **Build desktop shell** 成功，再运行组装。
-
-### 从主项目打包和取包
-
-- 自动打包由主项目公开发布的 `v2.*` Release 触发。**Package Sun-Panel Desktop** 读取此次发布的后端标签和 `DESKTOP_SHELL_VERSION`，调用桌面仓库的组装工作流。组装作业为六个目标下载已发布的两份输入，用 `go run -mod=readonly ./cmd/package` 生成安装包。下次仅更新后端时，沿用现有壳 Release。
-- 手动重跑进入主项目 **Actions → Package Sun-Panel Desktop → Run workflow**，输入已公开发布的 `server_version`。可填写 `desktop_version` 覆盖默认值。也可在桌面仓库直接运行 **Assemble Sun-Panel Desktop installers** 并填写两个版本。
-- 默认在触发运行的仓库的 **Actions → 对应运行 → Artifacts** 下载 `installers-系统-架构`。从主项目触发就到主项目的运行页找。
-- 要把安装包发到桌面仓库的 Releases，在主项目配置能写入 `hslr-s/sun-panel-desktop` Releases 的 `DESKTOP_RELEASE_TOKEN`。主项目手动运行时选 `publish`，或设置主项目变量 `DESKTOP_DRAFT_RELEASE=true` 启用随发布自动生成草稿。审核后再公开桌面 Release。如果是从桌面仓库直接手动运行，则把令牌配置到桌面仓库。
-- 如果工作流改为私有仓库，请先按 GitHub 的跨仓库访问规则配置工作流共享及私有仓库读取权限。当前示例使用可公开下载的壳和后端 Release。 [GitHub 可复用工作流](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
-
-### Actions 里的命令和产物
-
-| 位置 | 步骤 | 作用 |
-| --- | --- | --- |
-| 桌面仓库 `build-shell.yml` | `bash scripts/build-shell.sh <壳版本> <系统> <架构>` | 每个矩阵作业编译一个目标壳。六个作业完成后，`gh release create` 把壳文件和各自的校验文件发到 `shell-v...`。 |
-| 主项目 `package-desktop.yml` | `uses: hslr-s/sun-panel-desktop/.github/workflows/package-release.yml@main` | 运行桌面仓库里的组装流程，把主项目刚发布的后端版本和配置的壳版本作为输入。 |
-| 桌面仓库 `package-release.yml` | 两条 `gh release download` | 从桌面 Release 下载当前目标的壳及其校验文件，从主项目 Release 下载同一目标的后端 ZIP 及 `SHA256SUMS`。 |
-| 桌面仓库 `package-release.yml` | `go run -mod=readonly ./cmd/package ...` | 使用仓库声明的 Go 模块版本运行组装命令。Go 命令验证输入并调用平台工具，安装包先输出到该作业的 `dist/packages/`。 |
-| 桌面仓库 `package-release.yml` | `actions/upload-artifact` | 将每个矩阵作业的安装包保存到触发方的 Actions 运行页。开启 `publish` 时，后续作业会汇总六组产物并创建桌面仓库草稿 Release。 |
+主项目的 **Rebuild desktop installers from a published backend** 和桌面仓库的 **Assemble Sun-Panel Desktop installers** 都支持手动运行。填写已发布的后端标签，壳版本可以留空以使用最高正式版本，也可以显式指定。安装包从该次运行的 **Artifacts** 下载。

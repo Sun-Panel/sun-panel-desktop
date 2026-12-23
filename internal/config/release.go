@@ -6,17 +6,16 @@ import (
 	"path/filepath"
 )
 
-func VersionLabel(desktop, serverDir string) string {
-	label := "桌面版 " + desktop
+func ServerVersion(serverDir string) string {
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(serverDir), "versions.json"))
 	if err != nil {
-		return label
+		return ""
 	}
 	var release struct {
 		ServerVersion string `json:"server_version"`
 	}
 	if err := json.Unmarshal(data, &release); err == nil && release.ServerVersion != "" {
-		label += " · 服务端 " + release.ServerVersion
+		return release.ServerVersion
 	}
-	return label
+	return ""
 }

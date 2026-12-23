@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"time"
 
@@ -78,6 +79,9 @@ func main() {
 	var purgeAfterQuit bool
 	show := func() {
 		if window != nil {
+			if runtime.GOOS == "darwin" {
+				mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
+			}
 			window.Show()
 			window.Focus()
 		}
@@ -91,30 +95,46 @@ func main() {
 	})
 	mygo.App.WhenReady(func() {
 		hidden := *background || mygo.App.WasOpenedAtLogin()
-		window = ui.Window(manager, logo, config.VersionLabel(desktopVersion, serverDir), hidden, func(purge bool) {
+		var tray *mygo.Tray
+		trayMenu := func(language string) *mygo.Menu {
+			showLabel := "显示主窗口"
+			if language == "en" {
+				showLabel = "Show main window"
+			}
+			return mygo.NewMenu([]*mygo.MenuItem{
+				{Label: showLabel, Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
+				{Role: mygo.RoleQuit},
+			})
+		}
+		window = ui.Window(manager, logo, desktopVersion, config.ServerVersion(serverDir), hidden, func(purge bool) {
 			if err := autostart.Set(false); err != nil {
 				ui.ShowError(window, err)
 				return
 			}
 			cleanupAfterQuit, purgeAfterQuit = true, purge
 			mygo.App.Quit()
+		}, func(language string) {
+			if tray != nil {
+				tray.SetMenu(trayMenu(language))
+			}
 		})
-		_, err := mygo.NewTray(mygo.TrayOptions{
-			Icon:    logo,
-			ToolTip: "Sun-Panel Desktop",
-			Menu: mygo.NewMenu([]*mygo.MenuItem{
-				{Label: "显示主窗口", Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
-				{Role: mygo.RoleQuit},
-			}),
+		tray, trayErr := mygo.NewTray(mygo.TrayOptions{
+			Icon: logo, ToolTip: "Sun-Panel Desktop", Menu: trayMenu(config.Language(data)),
 		})
-		if err != nil {
-			log.Printf("create tray: %v", err)
+		if trayErr != nil {
+			log.Printf("create tray: %v", trayErr)
 			show()
 		} else {
+			if hidden && runtime.GOOS == "darwin" {
+				mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+			}
 			window.OnClose(func(event *mygo.CloseEvent) {
 				if !event.Quitting {
 					event.PreventDefault()
 					window.Hide()
+					if runtime.GOOS == "darwin" {
+						mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+					}
 				}
 			})
 		}

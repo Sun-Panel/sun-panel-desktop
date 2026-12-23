@@ -5,66 +5,91 @@ on:
     inputs:
       desktop_version:
         type: string
-        required: true
+        default: ''
       server_version:
         type: string
         required: true
-      packaging_ref:
+      server_artifact:
         type: string
-        default: main
-      publish:
-        type: boolean
-        default: false
-    secrets:
-      DESKTOP_RELEASE_TOKEN:
-        required: false
+        required: true
+        description: Backend artifact in this workflow run
   workflow_dispatch:
     inputs:
       desktop_version:
         type: string
-        required: true
-        description: Desktop version such as v0.1.0
+        description: Published shell version, or empty for the highest stable version
       server_version:
         type: string
         required: true
-        description: Backend release tag such as v2.0.3
-      packaging_ref:
-        type: string
-        default: main
-      publish:
-        type: boolean
-        default: false
-        description: Create a draft Release in the desktop repository
+        description: Published backend release tag
 
 permissions:
   contents: read
 
 env:
-  DESKTOP_REPO: hslr-s/sun-panel-desktop
+  DESKTOP_REPO: Sun-Panel/sun-panel-desktop
   SERVER_REPO: hslr-s/sun-panel
-  DESKTOP_VERSION: ${{ inputs.desktop_version }}
   SERVER_VERSION: ${{ inputs.server_version }}
 
 jobs:
+  select-shell:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.select.outputs.version }}
+    steps:
+      - name: Select a published shell for the whole matrix
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.desktop_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_VERSION" && ! "$REQUESTED_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid desktop shell version"
+            exit 1
+          fi
+          version=$(gh api --paginate --slurp "repos/$DESKTOP_REPO/releases?per_page=100" | jq -er --arg requested "$REQUESTED_VERSION" '
+            add
+            | map(select(.draft == false and .published_at != null))
+            | if $requested == "" then
+                map(select(.prerelease == false and (.tag_name | test("^shell-v[0-9]+\\.[0-9]+\\.[0-9]+$"))))
+                | max_by(.tag_name | ltrimstr("shell-v") | split(".") | map(tonumber))
+              else
+                map(select(.tag_name == ("shell-" + $requested))) | first
+              end
+            | .tag_name // empty | ltrimstr("shell-")
+          ') || { echo "::error::No matching published desktop shell Release"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Selected shell $version for backend $SERVER_VERSION"
+
   package:
+    needs: select-shell
     strategy:
       matrix:
         os: [windows, darwin, linux]
         arch: [amd64, arm64]
     runs-on: ${{ matrix.os == 'darwin' && 'macos-latest' || 'ubuntu-latest' }}
     env:
+      DESKTOP_VERSION: ${{ needs.select-shell.outputs.version }}
+      SERVER_ARTIFACT: ${{ inputs.server_artifact }}
       TARGET_OS: ${{ matrix.os }}
       TARGET_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: hslr-s/sun-panel-desktop
-          ref: ${{ inputs.packaging_ref }}
+          repository: Sun-Panel/sun-panel-desktop
+          ref: main
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Download published inputs
+      - uses: actions/download-artifact@v4
+        if: inputs.server_artifact != ''
+        with:
+          name: ${{ inputs.server_artifact }}
+          path: assets-in
+      - name: Download the published shell and locate backend assets
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -77,7 +102,11 @@ jobs:
           server="sun-panel_${SERVER_VERSION}_${TARGET_OS}_${TARGET_ARCH}.zip"
           mkdir -p assets-in
           gh release download "shell-$DESKTOP_VERSION" --repo "$DESKTOP_REPO" --dir assets-in --pattern "$shell" --pattern "$shell.sha256"
-          gh release download "$SERVER_VERSION" --repo "$SERVER_REPO" --dir assets-in --pattern "$server" --pattern SHA256SUMS
+          if [[ -z "$SERVER_ARTIFACT" ]]; then
+            gh release download "$SERVER_VERSION" --repo "$SERVER_REPO" --dir assets-in --pattern "$server" --pattern SHA256SUMS
+          fi
+          test -f "assets-in/$server"
+          test -f assets-in/SHA256SUMS
       - name: Install NSIS
         if: matrix.os == 'windows'
         run: |
@@ -99,25 +128,6 @@ jobs:
         with:
           name: installers-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/packages/*
+          retention-days: 7
+          overwrite: true
           if-no-files-found: error
-
-  draft-release:
-    if: inputs.publish
-    needs: package
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: installers-*
-          merge-multiple: true
-          path: release
-      - name: Create desktop draft release for review
-        env:
-          GH_TOKEN: ${{ secrets.DESKTOP_RELEASE_TOKEN }}
-          PACKAGING_REF: ${{ inputs.packaging_ref }}
-        run: |
-          : "${GH_TOKEN:?Set DESKTOP_RELEASE_TOKEN to publish a desktop release}"
-          (cd release && shasum -a 256 * > SHA256SUMS)
-          tag="desktop-${DESKTOP_VERSION}-server-${SERVER_VERSION}"
-          gh release create "$tag" release/* --repo "$DESKTOP_REPO" --target "$PACKAGING_REF" --draft \
-            --title "Sun-Panel Desktop $DESKTOP_VERSION / Server $SERVER_VERSION"
