@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"golang.org/x/image/draw"
 )
 
 func (o options) windows(shell, bundle, work, output string) error {
@@ -102,6 +106,33 @@ func (o options) linux(shell, bundle, work, output string) error {
 
 const desktopFile = "packaging/linux/sun-panel-desktop.desktop"
 
+func installLinuxIcons(stage, source string) error {
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	src, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	for _, size := range []int{16, 22, 24, 32, 48, 64, 96, 128, 256, 512} {
+		dst := image.NewRGBA(image.Rect(0, 0, size, size))
+		draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, dst); err != nil {
+			return err
+		}
+		if err := writeFile(&buf, linuxIconPath(stage, size), 0644); err != nil {
+			return err
+		}
+	}
+	return copyFile(linuxIconPath(stage, 256), filepath.Join(stage, "usr/share/pixmaps", appName+".png"), 0644)
+}
+
+func linuxIconPath(stage string, size int) string {
+	return filepath.Join(stage, "usr/share/icons/hicolor", fmt.Sprintf("%dx%d", size, size), "apps", appName+".png")
+}
+
 func (o options) deb(stage, output string) error {
 	bin := filepath.Join(stage, "usr", "bin")
 	if err := os.MkdirAll(bin, 0755); err != nil {
@@ -113,7 +144,7 @@ func (o options) deb(stage, output string) error {
 	if err := copyFile(desktopFile, filepath.Join(stage, "usr/share/applications", appName+".desktop"), 0644); err != nil {
 		return err
 	}
-	if err := copyFile(logo, filepath.Join(stage, "usr/share/icons/hicolor/1024x1024/apps", appName+".png"), 0644); err != nil {
+	if err := installLinuxIcons(stage, logo); err != nil {
 		return err
 	}
 	control := filepath.Join(stage, "DEBIAN")
@@ -141,7 +172,10 @@ func (o options) appImage(stage, output string) error {
 	if err := copyFile(desktopFile, filepath.Join(stage, filepath.Base(desktopFile)), 0644); err != nil {
 		return err
 	}
-	if err := copyFile(logo, filepath.Join(stage, appName+".png"), 0644); err != nil {
+	if err := installLinuxIcons(stage, logo); err != nil {
+		return err
+	}
+	if err := copyFile(linuxIconPath(stage, 256), filepath.Join(stage, appName+".png"), 0644); err != nil {
 		return err
 	}
 	if err := os.Symlink(appName+".png", filepath.Join(stage, ".DirIcon")); err != nil {

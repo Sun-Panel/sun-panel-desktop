@@ -20,9 +20,10 @@ import (
 )
 
 type Status struct {
-	State string
-	URL   string
-	Error string
+	ListenAddress string
+	State         string
+	URL           string
+	Error         string
 }
 
 type Manager struct {
@@ -78,8 +79,30 @@ func (m *Manager) SaveSettings(values map[config.Key]string) error {
 	if err != nil {
 		return err
 	}
+	base := file.Section("base")
+	oldHost, oldPort := base.Key("http_address").String(), base.Key("http_port").String()
 	for key, value := range values {
 		file.Section(key.Section).Key(key.Name).SetValue(value)
+	}
+	// Check before committing the new endpoint or stopping the working service.
+	// The old service may still own the port, so defer conflicts to start().
+	host, port := base.Key("http_address").String(), base.Key("http_port").String()
+	if host != oldHost || port != oldPort {
+		if _, err := config.Port(port); err != nil {
+			return err
+		}
+		listener, err := net.Listen("tcp", net.JoinHostPort(host, port))
+		if err == nil {
+			_ = listener.Close()
+		} else if !addressInUse(err) {
+			if runtime.GOOS == "linux" && errors.Is(err, syscall.EACCES) {
+				if config.Language(m.DataDir) == "zh" {
+					return fmt.Errorf("没有权限监听端口 %s，请尝试 3002。配置未保存。", port)
+				}
+				return fmt.Errorf("permission denied on port %s. Try 3002. Settings were not saved.", port)
+			}
+			return fmt.Errorf("cannot use configured HTTP address: %w", err)
+		}
 	}
 	if err := config.SaveServer(m.DataDir, file); err != nil {
 		return err
@@ -88,6 +111,10 @@ func (m *Manager) SaveSettings(values map[config.Key]string) error {
 		return err
 	}
 	return m.startLocked()
+}
+
+func addressInUse(err error) bool {
+	return errors.Is(err, syscall.EADDRINUSE) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10048)))
 }
 
 func (m *Manager) startLocked() error {
@@ -119,7 +146,7 @@ func (m *Manager) start() error {
 		return err
 	}
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, port))
-	if errors.Is(err, syscall.EADDRINUSE) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10048))) {
+	if addressInUse(err) {
 		listener, err = net.Listen("tcp", net.JoinHostPort(host, "0"))
 		if err == nil {
 			port = strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
@@ -130,6 +157,7 @@ func (m *Manager) start() error {
 		return fmt.Errorf("cannot use configured HTTP address: %w", err)
 	}
 	_ = listener.Close()
+	listenAddress := net.JoinHostPort(host, port)
 	if host == "" || host == "0.0.0.0" {
 		host = "127.0.0.1"
 	} else if host == "::" {
@@ -165,7 +193,7 @@ func (m *Manager) start() error {
 	m.run = run
 	m.status = Status{State: "starting"}
 	go m.wait(run)
-	go m.awaitReady(run, url)
+	go m.awaitReady(run, listenAddress, url)
 	return nil
 }
 
@@ -208,7 +236,7 @@ func (m *Manager) wait(run *process) {
 	close(run.done)
 }
 
-func (m *Manager) awaitReady(run *process, url string) {
+func (m *Manager) awaitReady(run *process, listenAddress, url string) {
 	timer := time.NewTimer(45 * time.Second)
 	defer timer.Stop()
 	ticker := time.NewTicker(125 * time.Millisecond)
@@ -234,7 +262,7 @@ func (m *Manager) awaitReady(run *process, url string) {
 			}
 			m.mu.Lock()
 			if m.run == run && !run.stopping {
-				m.status = Status{State: "running", URL: url}
+				m.status = Status{State: "running", ListenAddress: listenAddress, URL: url}
 				// The backend creates the initial account before serving HTTP,
 				// so mark setup done and drop credentials only once ready.
 				markDone := m.adminUsername != "" && m.adminPassword != ""

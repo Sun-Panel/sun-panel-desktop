@@ -70,14 +70,54 @@ func settingsWindow(parent *mygo.Window, manager *server.Manager, tr translate) 
 		values[key] = ui.NewSignal(value)
 	}
 
+	addressKey := config.Key{Section: "base", Name: "http_address"}
+	local := tr("仅本机访问（127.0.0.1）", "This computer only (127.0.0.1)")
+	lan := tr("允许局域网访问（0.0.0.0）", "Allow LAN access (0.0.0.0)")
+	custom := tr("自定义监听地址", "Custom listen address")
+	presets := map[string]string{local: "127.0.0.1", lan: "0.0.0.0"}
+	mode := ui.NewSignal(custom)
+	customAddress := ui.NewSignal(original[addressKey])
+	for label, address := range presets {
+		if original[addressKey] == address {
+			mode.Set(label)
+			customAddress.Set("")
+			break
+		}
+	}
+	driver := func(name string) string {
+		return values[config.Key{Section: "base", Name: name}].Get()
+	}
 	var window *mygo.Window
 	window = mygo.NewWindow(mygo.WindowOptions{
 		Title: tr("设置", "Settings"), Width: 540, Height: 570,
 		Content: ui.View(func() {
 			render := func(fields []field) {
 				for _, item := range fields {
+					switch item.section {
+					case "mysql":
+						if driver("database_drive") != "mysql" {
+							continue
+						}
+					case "redis":
+						if driver("cache_drive") != "redis" && driver("queue_drive") != "redis" {
+							continue
+						}
+					}
 					value := values[config.Key{Section: item.section, Name: item.key}]
 					ui.Text(tr(item.zh, item.en))
+					if item.key == "http_address" {
+						ui.Select(mode, []string{local, lan, custom})
+						ui.Dynamic(func() {
+							switch mode.Get() {
+							case lan:
+								ui.Text(tr("监听所有 IPv4 网卡，本机仍可用 127.0.0.1 访问。", "Listens on all IPv4 interfaces. Local access still uses 127.0.0.1."))
+								ui.Text(tr("其他设备请使用这台电脑的局域网 IP 和端口访问。", "On other devices, use this computer’s LAN IP and port."))
+							case custom:
+								ui.TextInput(customAddress).Label(custom).Placeholder(tr("输入本机 IP，不含端口", "Enter a local IP without a port"))
+							}
+						})
+						continue
+					}
 					if len(item.choices) != 0 {
 						ui.Select(value, item.choices)
 						continue
@@ -89,7 +129,6 @@ func settingsWindow(parent *mygo.Window, manager *server.Manager, tr translate) 
 				ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 						render(basicFields)
-						ui.Text(tr("使用 127.0.0.1 时只有本机可以访问。", "Use 127.0.0.1 for access from this computer only."))
 						ui.Switch(advanced, tr("高级设置", "Advanced settings"))
 						ui.Dynamic(func() {
 							if advanced.Get() {
@@ -99,21 +138,32 @@ func settingsWindow(parent *mygo.Window, manager *server.Manager, tr translate) 
 						})
 					})
 				})
-				ui.Text(message)
+				ui.Text(message).Style(style.TextColor(func() style.Color {
+					if saving.Get() {
+						return style.Palette.Text
+					}
+					return style.Palette.Danger
+				}))
 				ui.PrimaryButton(tr("保存并重启", "Save and restart")).Disabled(saving).OnClick(func() {
 					changes := make(map[config.Key]string, len(values))
 					for key, value := range values {
 						changes[key] = value.Get()
 					}
+					if address, ok := presets[mode.Get()]; ok {
+						changes[addressKey] = address
+					} else {
+						address := strings.TrimSpace(customAddress.Get())
+						if address == "" {
+							message.Set(tr("请输入自定义监听地址。", "Enter a custom listen address."))
+							return
+						}
+						changes[addressKey] = address
+					}
 					if err := validateSettings(changes, tr); err != nil {
 						message.Set(err.Error())
 						return
 					}
-					for key, value := range changes {
-						if value == original[key] {
-							delete(changes, key)
-						}
-					}
+					changes = settingsChanges(original, changes)
 					if len(changes) == 0 {
 						window.Close()
 						return
@@ -141,6 +191,22 @@ func settingsWindow(parent *mygo.Window, manager *server.Manager, tr translate) 
 		}
 	})
 	return window
+}
+
+func settingsChanges(original, values map[config.Key]string) map[config.Key]string {
+	changes := make(map[config.Key]string)
+	for key, value := range values {
+		if value != original[key] {
+			changes[key] = value
+		}
+	}
+	// Save the endpoint as a pair even when only one field was edited.
+	address := config.Key{Section: "base", Name: "http_address"}
+	port := config.Key{Section: "base", Name: "http_port"}
+	if values[address] != original[address] || values[port] != original[port] {
+		changes[address], changes[port] = values[address], values[port]
+	}
+	return changes
 }
 
 func validateSettings(values map[config.Key]string, tr translate) error {

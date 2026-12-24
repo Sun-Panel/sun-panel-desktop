@@ -49,7 +49,25 @@ func Window(manager *server.Manager, logo []byte, desktopVersion, serverVersion 
 							ui.Text(tr("服务端版本 ", "Server version ") + version)
 						})
 					})
-					ui.Text(func() string { return statusText(status.Get(), tr) })
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+						ui.Column().Style(style.Width(10), style.Height(10), style.Radius(5), style.MarginTop(5),
+							style.Background(func() style.Color {
+								switch status.Get().State {
+								case "running":
+									return style.Palette.Success
+								case "failed":
+									return style.Palette.Danger
+								default:
+									return style.Hex("#909399")
+								}
+							}))
+						ui.Text(func() string { return statusText(status.Get(), tr) }).Style(style.Grow(1), style.TextColor(func() style.Color {
+							if status.Get().State == "failed" {
+								return style.Palette.Danger
+							}
+							return style.Palette.Text
+						}))
+					})
 					ui.Row().Style(style.Gap(10)).Children(func() {
 						ui.PrimaryButton(tr("打开导航页", "Open dashboard")).Disabled(func() bool {
 							return status.Get().URL == ""
@@ -167,7 +185,7 @@ func SetupWindow(manager *server.Manager, onDone func()) *mygo.Window {
 		}
 		return zh
 	}
-	username := ui.NewSignal("")
+	username := ui.NewSignal("admin")
 	password := ui.NewSignal("")
 	confirm := ui.NewSignal("")
 	message := ui.NewSignal("")
@@ -185,12 +203,12 @@ func SetupWindow(manager *server.Manager, onDone func()) *mygo.Window {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 						ui.Text(tr("此账号用于登录本机 Sun-Panel 导航页。请确认账号和密码，然后保存。", "Use this account to sign in to the local Sun-Panel dashboard. Confirm the credentials and save."))
 						ui.Text(tr("账号", "Account"))
-						ui.TextInput(username).Placeholder("admin@sun.cc").Disabled(func() bool { return saving.Get() })
+						ui.TextInput(username).Disabled(func() bool { return saving.Get() })
 						ui.Text(tr("密码", "Password"))
 						ui.TextInput(password).Password(true).Disabled(func() bool { return saving.Get() })
 						ui.Text(tr("确认密码", "Confirm password"))
 						ui.TextInput(confirm).Password(true).Disabled(func() bool { return saving.Get() })
-						ui.Text(message)
+						ui.Text(message).Style(style.TextColor(style.Palette.Danger))
 					})
 				})
 				ui.PrimaryButton(func() string {
@@ -287,7 +305,8 @@ func ShowError(window *mygo.Window, err error) {
 func statusText(status server.Status, tr translate) string {
 	switch status.State {
 	case "running":
-		return tr("运行中 · ", "Running · ") + status.URL
+		return tr("运行中 · 监听地址：", "Running · Listening on ") + status.ListenAddress +
+			tr("\n本机访问：", "\nLocal URL: ") + status.URL
 	case "starting":
 		return tr("正在启动 Sun-Panel…", "Starting Sun-Panel…")
 	case "stopping":
