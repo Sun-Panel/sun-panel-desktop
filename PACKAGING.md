@@ -102,5 +102,5 @@ open dist/packages
 
 1. 在 Sun-Panel 主项目运行 `bash ./build_cross_platform.sh -r`。把 `release/` 下同一版本的 Windows、macOS、Linux 的 amd64 和 arm64 共六个 ZIP，以及这次构建的 `SHA256SUMS`，上传到 `hslr-s/sun-panel` 对应版本的 Release。每个 ZIP 包含后端可执行文件和 `web/` 静态资源。
 2. 读取草稿时，在 Desktop 仓库的 **Settings → Secrets and variables → Actions** 添加 `CROSS_REPO_TOKEN`。令牌账号需要对 `hslr-s/sun-panel` 有写入权限。公开的正式 Release 可以直接读取。
-3. 在 Desktop 仓库打开 **Actions → Assemble Sun-Panel Desktop installers → Run workflow**，填写与附件一致的 `server_version`。可留空 `desktop_version`，使用已正式发布的最高壳版本。
-4. Actions Artifacts 存储超限时，保留后端 Release 为草稿，并勾选 `upload_to_backend_draft`。工作流直接把各平台安装包和校验清单上传到同一份草稿。确认全部作业成功后，再发布该草稿。普通手动运行仍可从 Actions Artifacts 下载产物。
+3. 在 Desktop 仓库打开 **Actions → Assemble Sun-Panel Desktop installers → Run workflow**，填写与附件一致的 `server_version`。`desktop_version` 留空时使用版本号最高的已发布稳定壳版本，也可填写 `0.1.4` 或 `v0.1.4` 指定已发布版本。
+4. 勾选 `upload_to_backend_release` 后，工作流使用 `CROSS_REPO_TOKEN` 将安装包和校验清单直接追加到后端 Release，支持草稿和允许修改附件的已发布 Release。GitHub 的不可变 Release 禁止追加附件。未勾选时，从 Actions Artifacts 下载产物。
