@@ -13,6 +13,9 @@ on:
         type: string
         required: true
         description: Backend artifact in this workflow run
+    secrets:
+      CROSS_REPO_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       desktop_version:
@@ -21,7 +24,11 @@ on:
       server_version:
         type: string
         required: true
-        description: Published backend release tag
+        description: Backend Release tag (draft or published)
+      upload_to_backend_draft:
+        type: boolean
+        default: false
+        description: Upload installers directly to the backend draft without Actions Artifacts
 
 permissions:
   contents: read
@@ -63,8 +70,37 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Selected shell $version for backend $SERVER_VERSION"
 
+  select-backend:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.id }}
+    steps:
+      - name: Resolve backend Release by exact tag
+        if: inputs.server_artifact == ''
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
+          UPLOAD_TO_DRAFT: ${{ inputs.upload_to_backend_draft }}
+          HAS_CROSS_REPO_TOKEN: ${{ secrets.CROSS_REPO_TOKEN != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $SERVER_VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          if [[ "$UPLOAD_TO_DRAFT" == true && "$HAS_CROSS_REPO_TOKEN" != true ]]; then
+            echo "::error::Direct upload requires CROSS_REPO_TOKEN with Contents write access."
+            exit 1
+          fi
+          release=$(gh api --paginate --slurp "repos/$SERVER_REPO/releases?per_page=100" |
+            jq -ce --arg tag "$SERVER_VERSION" 'add | map(select(.tag_name == $tag)) | if length == 1 then .[0] else empty end') ||
+            { echo "::error::Release $SERVER_VERSION was not found in $SERVER_REPO. Drafts require CROSS_REPO_TOKEN with push access."; exit 1; }
+          if [[ "$UPLOAD_TO_DRAFT" == true ]] && ! jq -e '.draft' <<< "$release" >/dev/null; then
+            echo "::error::Direct upload requires a backend Release draft."
+            exit 1
+          fi
+          echo "id=$(jq -r .id <<< "$release")" >> "$GITHUB_OUTPUT"
+
   package:
-    needs: select-shell
+    needs: [select-shell, select-backend]
     strategy:
       matrix:
         os: [windows, darwin, linux]
@@ -72,7 +108,6 @@ jobs:
     runs-on: ${{ matrix.os == 'darwin' && 'macos-latest' || 'ubuntu-latest' }}
     env:
       DESKTOP_VERSION: ${{ needs.select-shell.outputs.version }}
-      SERVER_ARTIFACT: ${{ inputs.server_artifact }}
       TARGET_OS: ${{ matrix.os }}
       TARGET_ARCH: ${{ matrix.arch }}
     steps:
@@ -89,7 +124,7 @@ jobs:
         with:
           name: ${{ inputs.server_artifact }}
           path: assets-in
-      - name: Download the published shell and locate backend assets
+      - name: Download the published shell
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -99,14 +134,22 @@ jobs:
           [[ $DESKTOP_VERSION =~ $version_pattern && $SERVER_VERSION =~ $version_pattern ]]
           shell="sun-panel-desktop_${DESKTOP_VERSION}_${TARGET_OS}_${TARGET_ARCH}"
           if [[ $TARGET_OS == windows ]]; then shell="$shell.exe"; fi
-          server="sun-panel_${SERVER_VERSION}_${TARGET_OS}_${TARGET_ARCH}.zip"
           mkdir -p assets-in
           gh release download "shell-$DESKTOP_VERSION" --repo "$DESKTOP_REPO" --dir assets-in --pattern "$shell" --pattern "$shell.sha256"
-          if [[ -z "$SERVER_ARTIFACT" ]]; then
-            gh release download "$SERVER_VERSION" --repo "$SERVER_REPO" --dir assets-in --pattern "$server" --pattern SHA256SUMS
-          fi
-          test -f "assets-in/$server"
-          test -f assets-in/SHA256SUMS
+      - name: Download backend Release assets
+        if: inputs.server_artifact == ''
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
+          RELEASE_ID: ${{ needs.select-backend.outputs.release_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=$(gh api --paginate --slurp "repos/$SERVER_REPO/releases/$RELEASE_ID/assets?per_page=100")
+          for name in "sun-panel_${SERVER_VERSION}_${TARGET_OS}_${TARGET_ARCH}.zip" SHA256SUMS; do
+            id=$(jq -er --arg name "$name" 'add | map(select(.name == $name and .state == "uploaded")) | if length == 1 then .[0].id else empty end' <<< "$assets") ||
+              { echo "::error::Missing backend attachment: $name"; exit 1; }
+            gh api -H "Accept: application/octet-stream" "repos/$SERVER_REPO/releases/assets/$id" > "assets-in/$name"
+          done
       - name: Install NSIS
         if: matrix.os == 'windows'
         run: |
@@ -125,9 +168,40 @@ jobs:
           go run -mod=readonly ./cmd/package --assets assets-in --desktop-version "$DESKTOP_VERSION" \
             --server-version "$SERVER_VERSION" --os "$TARGET_OS" --arch "$TARGET_ARCH"
       - uses: actions/upload-artifact@v4
+        if: inputs.upload_to_backend_draft != true
         with:
           name: installers-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/packages/*
           retention-days: 1
           overwrite: true
           if-no-files-found: error
+      - name: Upload installers directly to the backend draft
+        if: inputs.upload_to_backend_draft == true
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+          RELEASE_ID: ${{ needs.select-backend.outputs.release_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$SERVER_REPO/releases/$RELEASE_ID")
+          jq -e '.draft' <<< "$release" >/dev/null
+          assets=$(gh api --paginate --slurp "repos/$SERVER_REPO/releases/$RELEASE_ID/assets?per_page=100")
+          cd dist/packages
+          checksums="SHA256SUMS-desktop-${TARGET_OS}-${TARGET_ARCH}"
+          shasum -a 256 ./* > "$checksums"
+          for file in ./*; do
+            name=${file#./}
+            digest="sha256:$(shasum -a 256 "$file" | cut -d ' ' -f 1)"
+            existing=$(jq -c --arg name "$name" 'add | map(select(.name == $name)) | first // empty' <<< "$assets")
+            if [[ -n "$existing" ]]; then
+              if jq -e --arg digest "$digest" '.state == "uploaded" and .digest == $digest' <<< "$existing" >/dev/null; then
+                continue
+              fi
+              echo "::error::Draft already contains a different attachment named $name"
+              exit 1
+            fi
+            curl --fail-with-body --silent --show-error \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
+              --data-binary "@$file" --output /dev/null \
+              "https://uploads.github.com/repos/$SERVER_REPO/releases/$RELEASE_ID/assets?name=$name"
+          done
