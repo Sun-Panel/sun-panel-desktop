@@ -22,6 +22,9 @@ import (
 //go:embed assets/logo.png
 var logo []byte
 
+//go:embed assets/tray_template.png
+var trayIcon []byte
+
 var desktopVersion = "dev"
 
 func main() {
@@ -109,16 +112,16 @@ func main() {
 		hidden := *background || mygo.App.WasOpenedAtLogin()
 		var tray *mygo.Tray
 		trayMenu := func(language string) *mygo.Menu {
-			showLabel := "显示主窗口"
+			showLabel, quitLabel := "显示主窗口", "退出"
 			if language == "en" {
-				showLabel = "Show main window"
+				showLabel, quitLabel = "Show main window", "Quit"
 			}
 			return mygo.NewMenu([]*mygo.MenuItem{
 				{Label: showLabel, Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
-				{Role: mygo.RoleQuit},
+				{Label: quitLabel, Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 			})
 		}
-		launch := func() {
+		launch := func(hidden, startServer bool) {
 			window = ui.Window(manager, logo, desktopVersion, config.ServerVersion(serverDir), hidden, func(purge bool) {
 				if err := autostart.Set(false); err != nil {
 					ui.ShowError(window, err)
@@ -132,8 +135,12 @@ func main() {
 				}
 			})
 			var trayErr error
+			icon := logo
+			if runtime.GOOS == "darwin" {
+				icon = trayIcon
+			}
 			tray, trayErr = mygo.NewTray(mygo.TrayOptions{
-				Icon: logo, ToolTip: "Sun-Panel Desktop", Menu: trayMenu(config.Language(data)),
+				Icon: icon, IconIsTemplate: runtime.GOOS == "darwin", ToolTip: "Sun-Panel Desktop", Menu: trayMenu(config.Language(data)),
 			})
 			if trayErr != nil {
 				log.Printf("create tray: %v", trayErr)
@@ -152,24 +159,32 @@ func main() {
 					}
 				})
 			}
-			go func() {
-				if err := manager.Start(); err != nil {
-					log.Print(err)
-				}
-			}()
+			if startServer {
+				go func() {
+					if err := manager.Start(); err != nil {
+						log.Print(err)
+					}
+				}()
+			}
 		}
 		needsSetup, err := config.NeedsAdminSetup(data)
 		if err != nil {
 			log.Print(err)
+			go func() {
+				_, _ = mygo.Dialog.Message(mygo.MessageOptions{Type: mygo.MessageError, Message: err.Error()})
+				mygo.RunOnMain(mygo.App.Quit)
+			}()
+			return
 		}
 		if needsSetup {
 			setup = ui.SetupWindow(manager, func() {
 				setup = nil
-				launch()
+				launch(false, false)
+				show()
 			})
 			return
 		}
-		launch()
+		launch(hidden, true)
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Print(err)

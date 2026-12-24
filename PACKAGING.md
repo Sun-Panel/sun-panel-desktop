@@ -85,7 +85,7 @@ open dist/packages
 
 ## 2. 在 GitHub Actions 打包
 
-1. 把桌面源码及工作流推到 `hslr-s/sun-panel-desktop` 的 `main`，再推送壳标签，例如 `git push origin shell-v0.1.3`。**Build desktop shell** 编译六份壳二进制，并把它们和 SHA-256 文件上传到同名 Release 草稿。核对附件后在桌面仓库点击 **Publish release**。
+1. 把桌面源码和工作流推到 Desktop 仓库。打开 **Actions → Build desktop shell → Run workflow**，选择构建分支，填写未使用的版本（如 `v0.1.3`）。也可以推送同版本的壳标签 `shell-v0.1.3` 自动触发。构建成功后，在 Desktop 仓库的 **Releases** 中找到同名草稿，核对六份壳二进制及各自的 SHA-256 文件，再点击 **Publish release**。手动运行使用所选分支在触发时的提交，无需提前推送标签，也无需额外配置 Token。
 2. 把主项目工作流同步到实际运行后端发行任务的仓库，并配置 `CROSS_REPO_TOKEN`。它需要有权在 GitHub 发行仓库 `hslr-s/sun-panel` 创建草稿并上传附件。
 3. 推送主项目后端标签，例如 `git push origin v2.0.3-beta.2`。**v2-build-binary-release** 构建后端 ZIP 和校验清单，将产物上传到主项目同版本的 Release 草稿，再调用桌面组装。
 4. 组装按版本号选取最高的已公开正式 `shell-vX.Y.Z` 版本，六个目标共用同一壳版本。后端 ZIP 和 `SHA256SUMS` 来自本次运行的 `v2-release-packages` Artifact。组装成功后用草稿 Release ID 追加桌面安装包及独立的 `SHA256SUMS-desktop`。

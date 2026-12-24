@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
@@ -166,42 +167,92 @@ func SetupWindow(manager *server.Manager, onDone func()) *mygo.Window {
 		}
 		return zh
 	}
-	username := ui.NewSignal("admin@sun.cc")
+	username := ui.NewSignal("")
 	password := ui.NewSignal("")
 	confirm := ui.NewSignal("")
 	message := ui.NewSignal("")
+	saving := ui.NewSignal(false)
 	completed := false
+	done := make(chan struct{})
 
 	var window *mygo.Window
 	window = mygo.NewWindow(mygo.WindowOptions{
-		Title: tr("创建管理员账号", "Create admin account"), Width: 460, Height: 380,
+		Title: tr("首次设置", "First-time setup"), Width: 520, Height: 540,
 		Content: ui.View(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24), style.Gap(12)).Children(func() {
-				ui.Text(tr("首次运行 · 创建导航面板账号", "First run · Create your dashboard account")).Style(style.FontSize(18), style.FontWeight(style.Bold))
-				ui.Text(tr("请设置管理员账号和密码，用于登录 Sun-Panel 导航面板。账号仅用于首次初始化，不会保存在桌面端。", "Choose an administrator account and password to sign in to Sun-Panel. They are used only for initial setup and are not saved by the desktop app."))
-				ui.Text(tr("账号", "Account"))
-				ui.TextInput(username).Placeholder("admin@sun.cc")
-				ui.Text(tr("密码（6–20 个字符）", "Password (6–20 characters)"))
-				ui.TextInput(password).Password(true)
-				ui.Text(tr("确认密码", "Confirm password"))
-				ui.TextInput(confirm).Password(true)
-				ui.Text(message)
-				ui.PrimaryButton(tr("创建并启动", "Create and start")).OnClick(func() {
+				ui.Text(tr("创建导航面板管理员账号", "Create your dashboard administrator")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+				ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+						ui.Text(tr("此账号用于登录本机 Sun-Panel 导航页。请确认账号和密码，然后保存。", "Use this account to sign in to the local Sun-Panel dashboard. Confirm the credentials and save."))
+						ui.Text(tr("账号", "Account"))
+						ui.TextInput(username).Placeholder("admin@sun.cc").Disabled(func() bool { return saving.Get() })
+						ui.Text(tr("密码", "Password"))
+						ui.TextInput(password).Password(true).Disabled(func() bool { return saving.Get() })
+						ui.Text(tr("确认密码", "Confirm password"))
+						ui.TextInput(confirm).Password(true).Disabled(func() bool { return saving.Get() })
+						ui.Text(message)
+					})
+				})
+				ui.PrimaryButton(func() string {
+					if saving.Get() {
+						return tr("正在保存并启动…", "Saving and starting…")
+					}
+					return tr("确认保存并启动", "Confirm, save and start")
+				}).Disabled(saving).OnClick(func() {
 					user := strings.TrimSpace(username.Get())
 					pass := password.Get()
 					if err := validateAdmin(user, pass, confirm.Get(), tr); err != nil {
 						message.Set(err.Error())
 						return
 					}
+					message.Set("")
+					saving.Set(true)
 					manager.SetInitialAdmin(user, pass)
-					completed = true
-					window.Close()
-					onDone()
+					go func() {
+						if manager.Status().State == "failed" {
+							if err := manager.Stop(); err != nil {
+								window.Update(func() {
+									saving.Set(false)
+									message.Set(tr("停止上次启动失败的服务时出错：", "Could not stop the previous service: ") + err.Error())
+								})
+								return
+							}
+						}
+						_ = manager.Start()
+						ticker := time.NewTicker(150 * time.Millisecond)
+						defer ticker.Stop()
+						for {
+							status := manager.Status()
+							if status.State == "failed" || status.State == "running" {
+								window.Update(func() {
+									saving.Set(false)
+									if status.State == "failed" {
+										message.Set(tr("启动失败：", "Startup failed: ") + status.Error)
+										return
+									}
+									password.Set("")
+									confirm.Set("")
+									completed = true
+									// MyGo quits when its last window closes. Show the
+									// main window before closing the setup window.
+									onDone()
+									window.Close()
+								})
+								return
+							}
+							select {
+							case <-done:
+								return
+							case <-ticker.C:
+							}
+						}
+					}()
 				})
 			})
 		}),
 	})
 	window.OnClosed(func() {
+		close(done)
 		if !completed {
 			mygo.App.Quit()
 		}
@@ -210,14 +261,12 @@ func SetupWindow(manager *server.Manager, onDone func()) *mygo.Window {
 }
 
 func validateAdmin(user, pass, confirm string, tr translate) error {
-	if utf8.RuneCountInString(user) <= 2 || strings.ContainsFunc(user, func(r rune) bool {
-		return r <= ' ' || r == 0x7f
-	}) {
-		return errors.New(tr("账号需大于 2 个字符且不能包含空格。", "Account must be longer than 2 characters with no spaces."))
+	length := utf8.RuneCountInString(user)
+	if length < 2 || length > 50 || strings.ContainsFunc(user, unicode.IsSpace) {
+		return errors.New(tr("账号需为 2–50 个字符且不能包含空白。", "Account must be 2–50 characters with no whitespace."))
 	}
-	length := utf8.RuneCountInString(pass)
-	if length < 6 || length > 20 {
-		return errors.New(tr("密码需为 6–20 个字符。", "Password must be 6–20 characters."))
+	if length := utf8.RuneCountInString(pass); length == 0 || length > 20 {
+		return errors.New(tr("密码需为 1–20 个字符。", "Password must be 1–20 characters."))
 	}
 	if pass != confirm {
 		return errors.New(tr("两次输入的密码不一致。", "Passwords do not match."))

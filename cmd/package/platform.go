@@ -2,12 +2,10 @@ package main
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 )
 
@@ -65,31 +63,24 @@ func (o options) darwin(shell, bundle, work, output string) error {
 }
 
 func createIcon(work, destination string) error {
-	var records bytes.Buffer
-	for _, entry := range []struct {
-		size int
-		code string
-	}{{32, "icp5"}, {128, "ic07"}, {256, "ic08"}, {512, "ic09"}, {1024, "ic10"}} {
-		size := strconv.Itoa(entry.size)
-		png := filepath.Join(work, "icon-"+size+".png")
-		if err := run(nil, "sips", "-z", size, size, logo, "--out", png); err != nil {
-			return err
-		}
-		data, err := os.ReadFile(png)
-		if err != nil {
-			return err
-		}
-		appendIconRecord(&records, entry.code, data)
+	iconset := filepath.Join(work, "AppIcon.iconset")
+	if err := os.Mkdir(iconset, 0755); err != nil {
+		return err
 	}
-	var icon bytes.Buffer
-	appendIconRecord(&icon, "icns", records.Bytes())
-	return os.WriteFile(destination, icon.Bytes(), 0644)
-}
-
-func appendIconRecord(buffer *bytes.Buffer, code string, data []byte) {
-	buffer.WriteString(code)
-	buffer.Write(binary.BigEndian.AppendUint32(nil, uint32(len(data)+8)))
-	buffer.Write(data)
+	for _, size := range []int{16, 32, 128, 256, 512} {
+		for _, scale := range []int{1, 2} {
+			suffix := ""
+			if scale == 2 {
+				suffix = "@2x"
+			}
+			name := fmt.Sprintf("icon_%dx%d%s.png", size, size, suffix)
+			pixels := fmt.Sprint(size * scale)
+			if err := run(nil, "sips", "-z", pixels, pixels, logo, "--out", filepath.Join(iconset, name)); err != nil {
+				return err
+			}
+		}
+	}
+	return run(nil, "iconutil", "-c", "icns", "-o", destination, iconset)
 }
 
 func (o options) linux(shell, bundle, work, output string) error {

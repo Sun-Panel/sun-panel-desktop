@@ -5,9 +5,18 @@ InstallDir "$LOCALAPPDATA\Programs\Sun-Panel Desktop"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-Page instfiles
-UninstPage uninstConfirm
-UninstPage instfiles
+!include "MUI2.nsh"
+!define MUI_ICON "sun-panel.ico"
+!define MUI_UNICON "sun-panel.ico"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\sun-panel-desktop.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch Sun-Panel Desktop"
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "SimpChinese"
 
 Section "Install"
   SetShellVarContext current
@@ -25,6 +34,7 @@ install:
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\Sun-Panel Desktop"
   CreateShortCut "$SMPROGRAMS\Sun-Panel Desktop\Sun-Panel Desktop.lnk" "$INSTDIR\sun-panel-desktop.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "DisplayIcon" "$INSTDIR\sun-panel-desktop.exe,0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "DisplayName" "Sun-Panel Desktop"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "UninstallString" '"$INSTDIR\Uninstall.exe"'
