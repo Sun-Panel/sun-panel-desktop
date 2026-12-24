@@ -36,10 +36,10 @@ jobs:
           name: shell-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/shell/*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   release:
-    if: startsWith(github.ref, 'refs/tags/shell-v')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/shell-v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -53,6 +53,14 @@ jobs:
       - name: Create shell draft for review
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: gh release create "$TAG" release/* --repo "$REPO" --verify-tag --draft --latest=false --title "Desktop shell ${TAG#shell-}"
+          DESKTOP_VERSION: ${{ inputs.desktop_version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="shell-$DESKTOP_VERSION"
+            target=(--target "$GITHUB_SHA")
+          else
+            tag="$GITHUB_REF_NAME"
+            target=(--verify-tag)
+          fi
+          gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" "${target[@]}" \
+            --draft --latest=false --title "Desktop shell ${tag#shell-}"
