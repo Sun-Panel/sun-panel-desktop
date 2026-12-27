@@ -2,6 +2,7 @@ Unicode true
 Name "Sun-Panel Desktop"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Sun-Panel Desktop"
+InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
@@ -10,13 +11,33 @@ SetCompressor /SOLID lzma
 !define MUI_UNICON "sun-panel.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\sun-panel-desktop.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch Sun-Panel Desktop"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Choose the installation folder. Select a location your user account can write to (administrator privileges are not used)."
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE validateInstallDir
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+Function validateInstallDir
+  ClearErrors
+  CreateDirectory "$INSTDIR"
+  IfErrors 0 check_write
+  MessageBox MB_OK|MB_ICONSTOP "Cannot create the selected folder. Choose a location your user account can write to."
+  Abort
+check_write:
+  ClearErrors
+  FileOpen $0 "$INSTDIR\.sun-panel-write-test" w
+  IfErrors 0 opened
+  MessageBox MB_OK|MB_ICONSTOP "Cannot write to the selected folder. Choose a location your user account can write to."
+  Abort
+opened:
+  FileClose $0
+  Delete "$INSTDIR\.sun-panel-write-test"
+FunctionEnd
 
 Section "Install"
   SetShellVarContext current
@@ -32,6 +53,7 @@ install:
   RMDir /r "$INSTDIR\server"
   File /r "${STAGE}\*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "InstallLocation" "$INSTDIR"
   CreateDirectory "$SMPROGRAMS\Sun-Panel Desktop"
   CreateShortCut "$SMPROGRAMS\Sun-Panel Desktop\Sun-Panel Desktop.lnk" "$INSTDIR\sun-panel-desktop.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SunPanelDesktop" "DisplayIcon" "$INSTDIR\sun-panel-desktop.exe,0"

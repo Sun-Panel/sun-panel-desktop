@@ -159,7 +159,21 @@ jobs:
         run: |
           set -euo pipefail
           assets=$(gh api --paginate --slurp "repos/$SERVER_REPO/releases/$RELEASE_ID/assets?per_page=100")
-          for name in "sun-panel_${SERVER_VERSION}_${TARGET_OS}_${TARGET_ARCH}.zip" SHA256SUMS; do
+          base="sun-panel_${SERVER_VERSION}_${TARGET_OS}_${TARGET_ARCH}"
+          preferred=tar.gz
+          fallback=zip
+          if [[ $TARGET_OS == windows ]]; then preferred=zip; fallback=tar.gz; fi
+          ext=$(jq -er --arg base "$base" --arg preferred "$preferred" --arg fallback "$fallback" '
+            (add // []) as $list |
+            first(
+              ($preferred, $fallback) | . as $ext |
+              select(any($list[]; .name == ($base + "." + $ext) and .state == "uploaded")) | $ext
+            )
+          ' <<< "$assets") || {
+            echo "::error::Missing backend attachment: $base.$preferred or $base.$fallback"
+            exit 1
+          }
+          for name in "$base.$ext" SHA256SUMS; do
             id=$(jq -er --arg name "$name" 'add | map(select(.name == $name and .state == "uploaded")) | if length == 1 then .[0].id else empty end' <<< "$assets") ||
               { echo "::error::Missing backend attachment: $name"; exit 1; }
             gh api -H "Accept: application/octet-stream" "repos/$SERVER_REPO/releases/assets/$id" > "assets-in/$name"

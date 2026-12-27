@@ -16,8 +16,14 @@ import (
 	"github.com/hslr-s/sun-panel-desktop/internal/server"
 )
 
+// revealDataDirClicks is how many times the logo must be clicked before the
+// "Open data folder" button appears.
+const revealDataDirClicks = 5
+
 func Window(manager *server.Manager, logo []byte, desktopVersion, serverVersion string, hidden bool, cleanup func(bool), languageChanged func(string)) *mygo.Window {
 	language := ui.NewSignal(config.Language(manager.DataDir))
+	showDataDir := ui.NewSignal(false)
+	logoClicks := 0
 	tr := func(zh, en string) string {
 		if language.Get() == "en" {
 			return en
@@ -37,9 +43,16 @@ func Window(manager *server.Manager, logo []byte, desktopVersion, serverVersion 
 					style.Width(style.Fill), style.Height(style.Fill), style.Padding(26),
 					style.Gap(16),
 				).Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(12)).Children(func() {
-						ui.Image(bitmap).Style(style.Width(44), style.Height(44))
-						ui.Column().Style(style.Gap(3)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
+						ui.Image(bitmap).Style(style.Width(44), style.Height(44)).OnClick(func() {
+							if logoClicks < revealDataDirClicks {
+								logoClicks++
+								if logoClicks == revealDataDirClicks {
+									showDataDir.Set(true)
+								}
+							}
+						})
+						ui.Column().Style(style.Gap(3), style.Grow(1)).Children(func() {
 							ui.Text("Sun-Panel Desktop").Style(style.FontSize(22), style.FontWeight(style.Bold))
 							ui.Text(tr("桌面端版本 ", "Desktop version ") + desktopVersion)
 							version := serverVersion
@@ -47,6 +60,15 @@ func Window(manager *server.Manager, logo []byte, desktopVersion, serverVersion 
 								version = tr("未知", "Unknown")
 							}
 							ui.Text(tr("服务端版本 ", "Server version ") + version)
+						})
+						ui.Button(tr("English", "中文")).OnClick(func() {
+							next := tr("en", "zh")
+							if err := config.SaveLanguage(manager.DataDir, next); err != nil {
+								ShowError(window, err)
+								return
+							}
+							language.Set(next)
+							languageChanged(next)
 						})
 					})
 					ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
@@ -116,26 +138,25 @@ func Window(manager *server.Manager, logo []byte, desktopVersion, serverVersion 
 								settings.OnClosed(func() { settings = nil })
 							}
 						})
-						ui.Button(tr("English", "中文")).OnClick(func() {
-							next := tr("en", "zh")
-							if err := config.SaveLanguage(manager.DataDir, next); err != nil {
-								ShowError(window, err)
+						ui.Dynamic(func() {
+							if !showDataDir.Get() {
 								return
 							}
-							language.Set(next)
-							languageChanged(next)
+							ui.Button(tr("打开数据目录", "Open data folder")).OnClick(func() {
+								if err := os.MkdirAll(manager.DataDir, 0700); err != nil {
+									ShowError(window, err)
+									return
+								}
+								ShowError(window, mygo.Shell.OpenPath(manager.DataDir))
+							})
 						})
-						ui.Button(tr("打开数据目录", "Open data folder")).OnClick(func() {
-							if err := os.MkdirAll(manager.DataDir, 0700); err != nil {
-								ShowError(window, err)
-								return
-							}
-							ShowError(window, mygo.Shell.OpenPath(manager.DataDir))
-						})
-						ui.Button(tr("清理桌面版", "Clean up desktop app")).OnClick(func() {
-							message := tr("退出 Sun-Panel 并清理桌面版？", "Quit Sun-Panel and clean up the desktop app?")
-							detail := tr("完整清理会删除数据库、配置和上传文件。", "Full cleanup deletes the database, configuration and uploads.")
-							buttons := []string{tr("保留用户数据", "Keep user data"), tr("完整清理", "Full cleanup"), tr("取消", "Cancel")}
+						ui.Button(tr("清除数据", "Clear data")).OnClick(func() {
+							message := tr("退出 Sun-Panel 并清理数据？", "Quit Sun-Panel and clean up data?")
+							detail := tr(
+								"「保留用户数据」只删除日志和更新缓存，配置、数据库和上传文件都会保留。\n「清除全部数据」会删除整个数据目录（含数据库、配置和上传文件），不可恢复。",
+								"Keep user data removes only logs and the update cache; configuration, database and uploads stay.\nClear all data deletes the entire data folder (including database, configuration and uploads) and cannot be undone.",
+							)
+							buttons := []string{tr("保留用户数据", "Keep user data"), tr("清除全部数据", "Clear all data"), tr("取消", "Cancel")}
 							go func() {
 								result, err := mygo.Dialog.Message(mygo.MessageOptions{
 									Parent: window, Type: mygo.MessageQuestion,

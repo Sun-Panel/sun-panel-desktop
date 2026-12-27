@@ -1,8 +1,10 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bufio"
+	"compress/gzip"
 	"crypto/sha256"
 	"debug/elf"
 	"debug/macho"
@@ -95,7 +97,11 @@ func copyFile(source, destination string, mode fs.FileMode) error {
 }
 
 func writeFile(source io.Reader, destination string, mode fs.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(destination), 0755); err != nil {
+	return writeFileWithMkdir(source, destination, mode, os.MkdirAll)
+}
+
+func writeFileWithMkdir(source io.Reader, destination string, mode fs.FileMode, mkdir func(string, fs.FileMode) error) error {
+	if err := mkdir(filepath.Dir(destination), 0755); err != nil {
 		return err
 	}
 	file, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
@@ -123,55 +129,135 @@ func (o options) stage(shell, archive, shellDir, resources string) error {
 	return os.WriteFile(filepath.Join(resources, "versions.json"), append(versions, '\n'), 0644)
 }
 
-func (o options) extractServer(archive, destination string) error {
+func serverArchive(base, targetOS string) (string, error) {
+	preferred, fallback := ".tar.gz", ".zip"
+	if targetOS == "windows" {
+		preferred, fallback = fallback, preferred
+	}
+	for _, ext := range []string{preferred, fallback} {
+		if _, err := os.Stat(base + ext); err == nil {
+			return base + ext, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("missing backend archive %s (.zip or .tar.gz)", base)
+}
+
+type archiveEntry func(string, fs.FileMode, io.Reader) error
+
+func readTarGz(src io.Reader, visit archiveEntry) error {
+	gz, err := gzip.NewReader(src)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			// Read through the gzip trailer to verify its checksum.
+			_, err = io.Copy(io.Discard, gz)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			continue
+		case tar.TypeReg, tar.TypeRegA:
+			if err := visit(h.Name, h.FileInfo().Mode(), tr); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unexpected archive entry type %q", h.Name)
+		}
+	}
+}
+
+func readServerArchive(archive, root string, visit archiveEntry) error {
+	if strings.HasSuffix(archive, ".tar.gz") {
+		file, err := os.Open(archive)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		return readTarGz(file, visit)
+	}
 	bundle, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
 	defer bundle.Close()
-
-	root := strings.TrimSuffix(filepath.Base(archive), ".zip")
-	executable := "sun-panel" + o.exeSuffix()
-	seen := make(map[string]bool)
 	for _, entry := range bundle.File {
-		name := strings.TrimSuffix(entry.Name, "/")
-		prefix, relative, _ := strings.Cut(name, "/")
-		if prefix != root || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") {
-			return fmt.Errorf("unexpected archive path %q", entry.Name)
-		}
 		if entry.Mode().IsDir() {
 			continue
 		}
-		if !entry.Mode().IsRegular() {
-			return fmt.Errorf("unexpected archive entry type %q", entry.Name)
+		reader, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		if len(bundle.File) == 1 && entry.Name == root+".tar.gz" && entry.Mode().IsRegular() {
+			return errors.Join(readTarGz(reader, visit), reader.Close())
+		}
+		if err := errors.Join(visit(entry.Name, entry.Mode(), reader), reader.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o options) extractServer(archive, destination string) error {
+	root := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(archive), ".zip"), ".tar.gz")
+	executable := "sun-panel" + o.exeSuffix()
+	seen := make(map[string]bool)
+	createdDirs := make(map[string]bool)
+	mkdir := func(dir string, perm fs.FileMode) error {
+		if createdDirs[dir] {
+			return nil
+		}
+		if err := os.MkdirAll(dir, perm); err != nil {
+			return err
+		}
+		createdDirs[dir] = true
+		return nil
+	}
+	err := readServerArchive(archive, root, func(name string, fileMode fs.FileMode, reader io.Reader) error {
+		name = strings.TrimSuffix(name, "/")
+		prefix, relative, _ := strings.Cut(name, "/")
+		if prefix != root || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") {
+			return fmt.Errorf("unexpected archive path %q", name)
+		}
+		if fileMode.IsDir() {
+			return nil
+		}
+		if !fileMode.IsRegular() {
+			return fmt.Errorf("unexpected archive entry type %q", name)
 		}
 		if relative != executable && !strings.HasPrefix(relative, "web/") {
-			continue
+			return nil
 		}
 		if strings.Contains("/"+relative+"/", "/.DS_Store/") || strings.Contains("/"+relative+"/", "/__MACOSX/") {
-			continue
+			return nil
 		}
 		local, err := filepath.Localize(relative)
 		if err != nil {
-			return fmt.Errorf("unexpected archive path %q: %w", entry.Name, err)
+			return fmt.Errorf("unexpected archive path %q: %w", name, err)
 		}
 		key := strings.ToLower(relative)
 		if seen[key] {
-			return fmt.Errorf("duplicate archive path %q", entry.Name)
+			return fmt.Errorf("duplicate archive path %q", name)
 		}
 		seen[key] = true
 		mode := fs.FileMode(0644)
 		if relative == executable {
 			mode = 0755
 		}
-		reader, err := entry.Open()
-		if err != nil {
-			return err
-		}
-		err = errors.Join(writeFile(reader, filepath.Join(destination, local), mode), reader.Close())
-		if err != nil {
-			return err
-		}
+		return writeFileWithMkdir(reader, filepath.Join(destination, local), mode, mkdir)
+	})
+	if err != nil {
+		return err
 	}
 	if entry, err := os.Stat(filepath.Join(destination, "web", "index.html")); err != nil || !entry.Mode().IsRegular() {
 		return fmt.Errorf("%s is missing web/index.html", archive)

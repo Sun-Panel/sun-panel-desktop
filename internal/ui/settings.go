@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"net"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -70,7 +71,7 @@ func settingsWindow(parent *mygo.Window, manager *server.Manager, tr translate) 
 		values[key] = ui.NewSignal(value)
 	}
 
-	addressKey := config.Key{Section: "base", Name: "http_address"}
+	portHint := privilegedPortHint(runtime.GOOS, tr)
 	local := tr("仅本机访问（127.0.0.1）", "This computer only (127.0.0.1)")
 	lan := tr("允许局域网访问（0.0.0.0）", "Allow LAN access (0.0.0.0)")
 	custom := tr("自定义监听地址", "Custom listen address")
@@ -123,6 +124,14 @@ func settingsWindow(parent *mygo.Window, manager *server.Manager, tr translate) 
 						continue
 					}
 					ui.TextInput(value).Password(item.key == "password").Label(tr(item.zh, item.en))
+					if item.key == "http_port" && portHint != "" {
+						ui.Text(portHint).Style(style.TextColor(func() style.Color {
+							if isPrivilegedPort(values[portKey].Get()) {
+								return style.Palette.Danger
+							}
+							return style.Palette.TextMuted
+						}))
+					}
 				}
 			}
 			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(12)).Children(func() {
@@ -201,17 +210,39 @@ func settingsChanges(original, values map[config.Key]string) map[config.Key]stri
 		}
 	}
 	// Save the endpoint as a pair even when only one field was edited.
-	address := config.Key{Section: "base", Name: "http_address"}
-	port := config.Key{Section: "base", Name: "http_port"}
-	if values[address] != original[address] || values[port] != original[port] {
-		changes[address], changes[port] = values[address], values[port]
+	if values[addressKey] != original[addressKey] || values[portKey] != original[portKey] {
+		changes[addressKey], changes[portKey] = values[addressKey], values[portKey]
 	}
 	return changes
 }
 
+var (
+	addressKey = config.Key{Section: "base", Name: "http_address"}
+	portKey    = config.Key{Section: "base", Name: "http_port"}
+)
+
+// privilegedPortLimit is the lowest unprivileged TCP/UDP port on Linux.
+const privilegedPortLimit = 1024
+
+// privilegedPortHint returns a Linux-only notice about ports that require root
+// or CAP_NET_BIND_SERVICE to bind.
+func privilegedPortHint(goos string, tr translate) string {
+	if goos != "linux" {
+		return ""
+	}
+	return tr(
+		"Linux 上低于 1024 的端口需要 root 权限（或 CAP_NET_BIND_SERVICE），普通用户请使用 1024 及以上端口。",
+		"On Linux, ports below 1024 require root (or CAP_NET_BIND_SERVICE); use port 1024 or higher as a normal user.",
+	)
+}
+
+func isPrivilegedPort(value string) bool {
+	port, err := strconv.Atoi(strings.TrimSpace(value))
+	return err == nil && port > 0 && port < privilegedPortLimit
+}
+
 func validateSettings(values map[config.Key]string, tr translate) error {
 	get := func(section, key string) string { return values[config.Key{Section: section, Name: key}] }
-	portKey := config.Key{Section: "base", Name: "http_port"}
 	port, err := config.Port(strings.TrimSpace(values[portKey]))
 	if err != nil {
 		return fmt.Errorf("%s", tr("HTTP 端口应为 1–65535。", "HTTP port must be between 1 and 65535."))

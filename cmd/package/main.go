@@ -33,7 +33,7 @@ func main() {
 	flag.StringVar(&opts.serverVersion, "server-version", "", "published backend version, such as v2.0.3-beta.1")
 	flag.StringVar(&opts.targetOS, "os", "", "target OS: windows, darwin, or linux")
 	flag.StringVar(&opts.arch, "arch", "", "target CPU: amd64 or arm64")
-	flag.StringVar(&opts.assets, "assets", "", "directory containing the shell, backend ZIP and checksum files")
+	flag.StringVar(&opts.assets, "assets", "", "directory containing the shell, backend archive and checksum files")
 	flag.StringVar(&opts.output, "output", "dist/packages", "directory where installers are written")
 	flag.StringVar(&opts.linuxFormat, "linux-format", "both", "Linux package format: deb, appimage, or both")
 	flag.StringVar(&opts.appImageTool, "appimagetool", "appimagetool", "path to appimagetool")
@@ -83,7 +83,10 @@ func (o options) assemble() error {
 
 	target := o.targetOS + "_" + o.arch
 	shell := filepath.Join(o.assets, appName+"_"+o.desktopVersion+"_"+target+o.exeSuffix())
-	bundle := filepath.Join(o.assets, "sun-panel_"+o.serverVersion+"_"+target+".zip")
+	bundle, err := serverArchive(filepath.Join(o.assets, "sun-panel_"+o.serverVersion+"_"+target), o.targetOS)
+	if err != nil {
+		return err
+	}
 	if err := verifyChecksum(shell, shell+".sha256"); err != nil {
 		return err
 	}
