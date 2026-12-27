@@ -12,8 +12,8 @@ SetCompressor /SOLID lzma
 !define MUI_FINISHPAGE_RUN "$INSTDIR\sun-panel-desktop.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch Sun-Panel Desktop"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "Choose the installation folder. Select a location your user account can write to (administrator privileges are not used)."
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE validateInstallDir
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE validateInstallDir
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH

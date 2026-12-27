@@ -27,7 +27,7 @@ func verifyChecksum(asset, manifest string) error {
 	}
 	defer file.Close()
 	digest := sha256.New()
-	if _, err := io.Copy(digest, file); err != nil {
+	if _, err := io.CopyBuffer(digest, file, make([]byte, 1024*1024)); err != nil {
 		return err
 	}
 	actual := hex.EncodeToString(digest.Sum(nil))
@@ -229,16 +229,14 @@ func (o options) extractServer(archive, destination string) error {
 		if prefix != root || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") {
 			return fmt.Errorf("unexpected archive path %q", name)
 		}
-		if fileMode.IsDir() {
-			return nil
-		}
 		if !fileMode.IsRegular() {
 			return fmt.Errorf("unexpected archive entry type %q", name)
 		}
 		if relative != executable && !strings.HasPrefix(relative, "web/") {
 			return nil
 		}
-		if strings.Contains("/"+relative+"/", "/.DS_Store/") || strings.Contains("/"+relative+"/", "/__MACOSX/") {
+		padded := "/" + relative + "/"
+		if strings.Contains(padded, "/.DS_Store/") || strings.Contains(padded, "/__MACOSX/") {
 			return nil
 		}
 		local, err := filepath.Localize(relative)

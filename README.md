@@ -11,9 +11,9 @@ go mod download
 go run . --server-dir /absolute/path/to/server
 ```
 
-将官方后端 ZIP 解压后，把包含 `sun-panel`（Windows 为 `sun-panel.exe`）和 `web/index.html` 的目录传给 `--server-dir`。桌面壳直接以用户数据目录为工作目录启动后端。窗口关闭后可从托盘恢复。macOS 上关闭主窗口会同时隐藏 Dock 图标，再次显示主窗口时恢复图标。退出桌面壳时，壳终止自己启动的后端。添加 `--background` 可验证登录自启动时的隐藏行为。
+将官方后端压缩包（ZIP 或 tar.gz）解压后，把包含 `sun-panel`（Windows 为 `sun-panel.exe`）和 `web/index.html` 的目录传给 `--server-dir`。桌面壳直接以用户数据目录为工作目录启动后端。窗口关闭后可从托盘恢复。macOS 上关闭主窗口会同时隐藏 Dock 图标，再次显示主窗口时恢复图标。退出桌面壳时，壳终止自己启动的后端。添加 `--background` 可验证登录自启动时的隐藏行为。
 
-首次全新运行会弹出「创建管理员账号」窗口，设置 Sun-Panel 导航面板的管理员账号和密码（账号大于 2 个字符，密码 6–20 个字符）。凭据仅通过 `SUN_PANEL_ADMIN_USERNAME` 和 `SUN_PANEL_ADMIN_PASSWORD` 环境变量传给后端，用于初始化数据库，不会保存在桌面端。已有数据库或外部 MySQL 的安装会跳过此步骤，不改动已有账号。
+首次全新运行会弹出「创建管理员账号」窗口，设置 Sun-Panel 导航面板的管理员账号和密码（账号 2–50 个字符且不含空白，密码 1–20 个字符）。凭据仅通过 `SUN_PANEL_ADMIN_USERNAME` 和 `SUN_PANEL_ADMIN_PASSWORD` 环境变量传给后端，用于初始化数据库，不会保存在桌面端。已有数据库或外部 MySQL 的安装会跳过此步骤，不改动已有账号。
 
 主窗口显示服务状态，右上角可切换桌面壳语言（「English」或「中文」），语言偏好保存在本机；服务就绪后可点击「打开导航页」。点击左上角 Logo 5 次会显示「打开数据目录」按钮。
 
