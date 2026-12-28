@@ -164,9 +164,7 @@ func readTarGz(src io.Reader, visit archiveEntry) error {
 			return err
 		}
 		switch h.Typeflag {
-		case tar.TypeDir:
-			continue
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
 			if err := visit(h.Name, h.FileInfo().Mode(), tr); err != nil {
 				return err
 			}
@@ -174,6 +172,37 @@ func readTarGz(src io.Reader, visit archiveEntry) error {
 			return fmt.Errorf("unexpected archive entry type %q", h.Name)
 		}
 	}
+}
+
+// Validate paths and entry types before ignoring macOS metadata, even for
+// directory entries that are never written to disk.
+func validateArchiveEntry(name string, mode fs.FileMode) (string, error) {
+	name = strings.TrimSuffix(name, "/")
+	if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:") {
+		return "", fmt.Errorf("unexpected archive path %q", name)
+	}
+	if mode.Type() != 0 && mode.Type() != fs.ModeDir {
+		return "", fmt.Errorf("unexpected archive entry type %q", name)
+	}
+	return name, nil
+}
+
+func isMacArchiveMetadata(name, root string) bool {
+	prefix, relative, _ := strings.Cut(name, "/")
+	// BSD tar can emit AppleDouble for the package directory itself before
+	// the directory, and Finder ZIP archives may include __MACOSX.
+	if name == "._"+root || name == "._"+root+".tar.gz" || name == ".DS_Store" || prefix == "__MACOSX" {
+		return true
+	}
+	if prefix != root {
+		return false
+	}
+	for _, component := range strings.Split(relative, "/") {
+		if component == ".DS_Store" || component == "__MACOSX" || strings.HasPrefix(component, "._") {
+			return true
+		}
+	}
+	return false
 }
 
 func readServerArchive(archive, root string, visit archiveEntry) error {
@@ -190,15 +219,28 @@ func readServerArchive(archive, root string, visit archiveEntry) error {
 		return err
 	}
 	defer bundle.Close()
+	files := make([]*zip.File, 0, len(bundle.File))
 	for _, entry := range bundle.File {
+		name, err := validateArchiveEntry(entry.Name, entry.Mode())
+		if err != nil {
+			return err
+		}
+		if !isMacArchiveMetadata(name, root) {
+			files = append(files, entry)
+		}
+	}
+	for _, entry := range files {
 		if entry.Mode().IsDir() {
+			if err := visit(entry.Name, entry.Mode(), nil); err != nil {
+				return err
+			}
 			continue
 		}
 		reader, err := entry.Open()
 		if err != nil {
 			return err
 		}
-		if len(bundle.File) == 1 && entry.Name == root+".tar.gz" && entry.Mode().IsRegular() {
+		if len(files) == 1 && entry.Name == root+".tar.gz" && entry.Mode().IsRegular() {
 			return errors.Join(readTarGz(reader, visit), reader.Close())
 		}
 		if err := errors.Join(visit(entry.Name, entry.Mode(), reader), reader.Close()); err != nil {
@@ -224,19 +266,18 @@ func (o options) extractServer(archive, destination string) error {
 		return nil
 	}
 	err := readServerArchive(archive, root, func(name string, fileMode fs.FileMode, reader io.Reader) error {
-		name = strings.TrimSuffix(name, "/")
-		prefix, relative, _ := strings.Cut(name, "/")
-		if prefix != root || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") {
-			return fmt.Errorf("unexpected archive path %q", name)
+		name, err := validateArchiveEntry(name, fileMode)
+		if err != nil {
+			return err
 		}
-		if !fileMode.IsRegular() {
-			return fmt.Errorf("unexpected archive entry type %q", name)
-		}
-		if relative != executable && !strings.HasPrefix(relative, "web/") {
+		if isMacArchiveMetadata(name, root) {
 			return nil
 		}
-		padded := "/" + relative + "/"
-		if strings.Contains(padded, "/.DS_Store/") || strings.Contains(padded, "/__MACOSX/") {
+		prefix, relative, _ := strings.Cut(name, "/")
+		if prefix != root {
+			return fmt.Errorf("unexpected archive path %q", name)
+		}
+		if fileMode.IsDir() || (relative != executable && !strings.HasPrefix(relative, "web/")) {
 			return nil
 		}
 		local, err := filepath.Localize(relative)
